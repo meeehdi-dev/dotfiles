@@ -140,6 +140,16 @@ function formatToolCall(
 	}
 }
 
+function formatDuration(ms: number): string {
+	const total = Math.max(0, Math.floor(ms / 1000));
+	const h = Math.floor(total / 3600);
+	const m = Math.floor((total % 3600) / 60);
+	const s = total % 60;
+	if (h > 0) return `${h}h${String(m).padStart(2, "0")}m`;
+	if (m > 0) return `${m}m${String(s).padStart(2, "0")}s`;
+	return `${s}s`;
+}
+
 interface UsageStats {
 	input: number;
 	output: number;
@@ -166,6 +176,35 @@ interface SingleResult {
 	errorMessage?: string;
 	terminationSignal?: NodeJS.Signals;
 	step?: number;
+	startedAt?: number;
+	endedAt?: number;
+	lastEventAt?: number;
+	activity?: {
+		kind: "waiting" | "thinking" | "writing" | "tool";
+		tool?: { name: string; args: Record<string, unknown> };
+		since: number;
+	};
+}
+
+function statusLine(r: SingleResult, now: number, fg: (color: any, text: string) => string): string {
+	if (r.startedAt === undefined) return "";
+	if (r.status !== "running") {
+		return r.endedAt === undefined ? "" : fg("dim", formatDuration(r.endedAt - r.startedAt));
+	}
+	const parts = [formatDuration(now - r.startedAt), `turn ${r.usage.turns + 1}`];
+	const a = r.activity;
+	if (a) {
+		const label =
+			a.kind === "tool" && a.tool
+				? `⚙ ${formatToolCall(a.tool.name, a.tool.args, fg)}`
+				: a.kind === "waiting"
+					? "waiting for model"
+					: a.kind;
+		parts.push(`${label} ${formatDuration(now - a.since)}`);
+	}
+	const idle = now - (r.lastEventAt ?? r.startedAt);
+	const last = `last event ${formatDuration(idle)} ago`;
+	return fg("dim", parts.join(" · ")) + fg("dim", " · ") + (idle >= 60_000 ? fg("warning", last) : fg("dim", last));
 }
 
 interface SubagentDetails {
@@ -411,7 +450,9 @@ async function runSingleAgent(
 		step,
 	};
 
+	let lastEmit = 0;
 	const emitUpdate = () => {
+		lastEmit = Date.now();
 		onUpdate?.({
 			content: [{ type: "text", text: getFinalOutput(currentResult.messages) || "(running...)" }],
 			details: makeDetails([currentResult]),
@@ -451,30 +492,10 @@ async function runSingleAgent(
 				} catch {
 					return;
 				}
-				if (event.type !== "message_end") return;
-				const eventMessage = event.message;
-				if (
-					eventMessage.role !== "user" &&
-					eventMessage.role !== "assistant" &&
-					eventMessage.role !== "toolResult"
-				) {
-					return;
-				}
-				const message = eventMessage as Message;
-				currentResult.messages.push(message);
-				if (message.role === "assistant") {
-					currentResult.usage.turns++;
-					currentResult.usage.input += message.usage.input;
-					currentResult.usage.output += message.usage.output;
-					currentResult.usage.cacheRead += message.usage.cacheRead;
-					currentResult.usage.cacheWrite += message.usage.cacheWrite;
-					currentResult.usage.cost += message.usage.cost.total;
-					currentResult.usage.contextTokens = message.usage.totalTokens;
-					if (!currentResult.model) currentResult.model = message.model;
-					currentResult.stopReason = message.stopReason;
-					currentResult.errorMessage = message.errorMessage;
-				}
-				emitUpdate();
+				const now = Date.now();
+				const changed = applyEvent(currentResult, event, now);
+				// message_update deltas are frequent: throttle them
+				if (changed || event.type === "message_end" || now - lastEmit >= 250) emitUpdate();
 			};
 
 			let proc: ReturnType<typeof spawn>;
@@ -495,6 +516,7 @@ async function runSingleAgent(
 				}, 5000);
 			};
 
+			currentResult.startedAt = currentResult.lastEventAt = Date.now();
 			try {
 				proc = spawn(invocation.command, invocation.args, {
 					cwd: effectiveCwd,
@@ -536,6 +558,7 @@ async function runSingleAgent(
 			}
 		});
 
+		currentResult.endedAt = Date.now();
 		currentResult.exitCode = outcome.code;
 		currentResult.terminationSignal = outcome.signal ?? undefined;
 
@@ -575,6 +598,59 @@ async function runSingleAgent(
 			}
 		}
 	}
+}
+
+// Applies one JSON-mode event to a result. Returns true when the visible activity changed.
+function applyEvent(result: SingleResult, event: JsonAgentSessionEvent, now: number): boolean {
+	result.lastEventAt = now;
+	let next: SingleResult["activity"];
+	switch (event.type) {
+		case "turn_start":
+		case "tool_execution_end":
+			next = { kind: "waiting", since: now };
+			break;
+		case "message_update": {
+			const type = event.assistantMessageEvent.type;
+			if (type.startsWith("thinking_")) next = { kind: "thinking", since: now };
+			else if (type.startsWith("text_") || type.startsWith("toolcall_")) next = { kind: "writing", since: now };
+			break;
+		}
+		case "tool_execution_start":
+			next = { kind: "tool", tool: { name: event.toolName, args: event.args ?? {} }, since: now };
+			break;
+		case "message_end": {
+			const eventMessage = event.message;
+			if (
+				eventMessage.role !== "user" &&
+				eventMessage.role !== "assistant" &&
+				eventMessage.role !== "toolResult"
+			) {
+				break;
+			}
+			const message = eventMessage as Message;
+			result.messages.push(message);
+			if (message.role === "assistant") {
+				result.usage.turns++;
+				result.usage.input += message.usage.input;
+				result.usage.output += message.usage.output;
+				result.usage.cacheRead += message.usage.cacheRead;
+				result.usage.cacheWrite += message.usage.cacheWrite;
+				result.usage.cost += message.usage.cost.total;
+				result.usage.contextTokens = message.usage.totalTokens;
+				if (!result.model) result.model = message.model;
+				result.stopReason = message.stopReason;
+				result.errorMessage = message.errorMessage;
+			}
+			break;
+		}
+	}
+	const prev = result.activity;
+	if (!next) return false;
+	if (prev && prev.kind === next.kind && prev.tool?.name === next.tool?.name && prev.tool?.args === next.tool?.args) {
+		return false;
+	}
+	result.activity = next;
+	return true;
 }
 
 const TaskItem = Type.Object({
@@ -953,7 +1029,7 @@ export default function (pi: ExtensionAPI) {
 			return new Text(text, 0, 0);
 		},
 
-		renderResult(result, { expanded }, theme, _context) {
+		renderResult(result, { expanded }, theme, context) {
 			const details = result.details as SubagentDetails | undefined;
 			if (!details || details.results.length === 0) {
 				const text = result.content[0];
@@ -961,6 +1037,30 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			const mdTheme = getMarkdownTheme();
+			const now = Date.now();
+			const fg = theme.fg.bind(theme);
+			const statusRow = (r: SingleResult) => {
+				const line = statusLine(r, now, fg);
+				return line ? `\n${line}` : "";
+			};
+			const overall = (results: SingleResult[]) => {
+				const starts = results.flatMap((r) => (r.startedAt === undefined ? [] : [r.startedAt]));
+				if (starts.length === 0) return "";
+				const active = results.some((r) => r.status === "pending" || r.status === "running");
+				const end = active ? now : Math.max(...results.map((r) => r.endedAt ?? 0));
+				return ` · ${formatDuration(end - Math.min(...starts))}`;
+			};
+			// One ticker per row so "Ns ago" keeps moving between events.
+			const state = context.state as { tick?: ReturnType<typeof setInterval> };
+			if (details.results.some((r) => r.status === "pending" || r.status === "running")) {
+				if (!state.tick) {
+					state.tick = setInterval(() => context.invalidate(), 1000);
+					state.tick.unref?.();
+				}
+			} else if (state.tick) {
+				clearInterval(state.tick);
+				state.tick = undefined;
+			}
 
 			const renderDisplayItems = (items: DisplayItem[], limit?: number) => {
 				const toShow = limit ? items.slice(-limit) : items;
@@ -999,7 +1099,7 @@ export default function (pi: ExtensionAPI) {
 					let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
 					if (isRunning) header += ` ${theme.fg("warning", `[${r.status}]`)}`;
 					else if (isError) header += ` ${theme.fg("error", `[${r.stopReason ?? r.status}]`)}`;
-					container.addChild(new Text(header, 0, 0));
+					container.addChild(new Text(header + statusRow(r), 0, 0));
 					if (isError && r.errorMessage)
 						container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
 					if (r.terminationSignal)
@@ -1039,6 +1139,7 @@ export default function (pi: ExtensionAPI) {
 				let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
 				if (isRunning) text += ` ${theme.fg("warning", `[${r.status}]`)}`;
 				else if (isError) text += ` ${theme.fg("error", `[${r.stopReason ?? r.status}]`)}`;
+				text += statusRow(r);
 				if (isError && r.errorMessage) text += `\n${theme.fg("error", `Error: ${r.errorMessage}`)}`;
 				else if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
 				else {
@@ -1087,7 +1188,7 @@ export default function (pi: ExtensionAPI) {
 							icon +
 								" " +
 								theme.fg("toolTitle", theme.bold("chain ")) +
-								theme.fg("accent", `${successCount}/${details.results.length} steps`),
+								theme.fg("accent", `${successCount}/${details.results.length} steps${overall(details.results)}`),
 							0,
 							0,
 						),
@@ -1101,7 +1202,7 @@ export default function (pi: ExtensionAPI) {
 						container.addChild(new Spacer(1));
 						container.addChild(
 							new Text(
-								`${theme.fg("muted", `─── Step ${r.step}: `) + theme.fg("accent", r.agent)} ${rIcon}`,
+								`${theme.fg("muted", `─── Step ${r.step}: `) + theme.fg("accent", r.agent)} ${rIcon}${statusRow(r)}`,
 								0,
 								0,
 							),
@@ -1150,11 +1251,11 @@ export default function (pi: ExtensionAPI) {
 					icon +
 					" " +
 					theme.fg("toolTitle", theme.bold("chain ")) +
-					theme.fg("accent", `${successCount}/${details.results.length} steps`);
+					theme.fg("accent", `${successCount}/${details.results.length} steps${overall(details.results)}`);
 				for (const r of details.results) {
 					const rIcon = resultIcon(r);
 					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}`;
+					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}${statusRow(r)}`;
 					if (displayItems.length === 0) {
 						const failed = isFailedResult(r);
 						const summary = failed ? getFailureSummary(r) : "(no output)";
@@ -1181,12 +1282,13 @@ export default function (pi: ExtensionAPI) {
 				const status = isRunning
 					? `${successCount + failCount}/${details.results.length} done, ${running} running, ${pending} pending`
 					: `${successCount}/${details.results.length} tasks`;
+				const statusText = status + overall(details.results);
 
 				if (expanded && !isRunning) {
 					const container = new Container();
 					container.addChild(
 						new Text(
-							`${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`,
+							`${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", statusText)}`,
 							0,
 							0,
 						),
@@ -1199,7 +1301,7 @@ export default function (pi: ExtensionAPI) {
 
 						container.addChild(new Spacer(1));
 						container.addChild(
-							new Text(`${theme.fg("muted", "─── ") + theme.fg("accent", r.agent)} ${rIcon}`, 0, 0),
+							new Text(`${theme.fg("muted", "─── ") + theme.fg("accent", r.agent)} ${rIcon}${statusRow(r)}`, 0, 0),
 						);
 						container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
 						if (isFailedResult(r) && r.errorMessage)
@@ -1241,11 +1343,11 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				// Collapsed view (or still running)
-				let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`;
+				let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", statusText)}`;
 				for (const r of details.results) {
 					const rIcon = resultIcon(r);
 					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;
+					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}${statusRow(r)}`;
 					if (displayItems.length === 0) {
 						const failed = isFailedResult(r);
 						let summary = "(no output)";

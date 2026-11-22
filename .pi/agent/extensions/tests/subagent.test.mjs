@@ -92,3 +92,24 @@ test("subagent discovery advertises fresh user metadata and routing only while t
   assert.equal(event.systemPromptOptions.sections.subagents, undefined);
   assert.equal(event.systemPromptOptions.sections.other, "preserve");
 });
+
+test("applyEvent tracks activity transitions and last event time", () => {
+  const from = source.indexOf("function applyEvent(");
+  const applyEvent = runInNewContext(stripTypeScriptTypes(source.slice(from, source.indexOf("\nconst TaskItem", from))) + "\napplyEvent;");
+  const r = { messages: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 } };
+  const update = (type) => ({ type: "message_update", assistantMessageEvent: { type } });
+  assert.equal(applyEvent(r, { type: "turn_start" }, 10), true);
+  assert.equal(r.activity.kind, "waiting");
+  assert.equal(applyEvent(r, update("thinking_delta"), 20), true);
+  assert.equal(applyEvent(r, update("thinking_delta"), 30), false);
+  assert.deepEqual([r.activity.kind, r.activity.since, r.lastEventAt], ["thinking", 20, 30]);
+  assert.equal(applyEvent(r, update("text_delta"), 40), true);
+  assert.equal(r.activity.kind, "writing");
+  assert.equal(applyEvent(r, { type: "tool_execution_start", toolName: "bash", args: { command: "ls" } }, 50), true);
+  assert.deepEqual([r.activity.kind, r.activity.tool.name], ["tool", "bash"]);
+  assert.equal(applyEvent(r, { type: "tool_execution_end" }, 60), true);
+  assert.equal(r.activity.kind, "waiting");
+  const message = { role: "assistant", model: "m", stopReason: "stop", usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { total: 0.5 } } };
+  applyEvent(r, { type: "message_end", message }, 70);
+  assert.deepEqual([r.usage.turns, r.messages.length, r.lastEventAt], [1, 1, 70]);
+});
