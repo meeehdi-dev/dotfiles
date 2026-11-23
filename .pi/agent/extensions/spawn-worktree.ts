@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, access, rm, writeFile } from "node:
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -11,6 +12,13 @@ const exec = promisify(execFile);
 // Must match [worktrees] directory in ~/.config/herdr/config.toml.
 const WORKTREES_DIR = join(homedir(), ".herdr", "worktrees");
 const DEFAULT_INCLUDES = ["**/.env", "**/.env.*"];
+
+// Each value must match the profile launcher in .config/fish/config.fish (checked by a test).
+export const CLAUDE_ACCOUNTS: Record<string, string> = {
+  "claude-personal": 'env CLAUDE_CONFIG_DIR="$HOME/.claude" claude $argv',
+  "claude-vo2": 'env CLAUDE_CONFIG_DIR="$HOME/.claude-vo2" claude $argv',
+  "claude-lvmh": 'env CLAUDE_CONFIG_DIR="$HOME/.claude-lvmh" PATH="$HOME/.claude/maison:$PATH" maison $argv',
+};
 
 export function agentName(branch: string): string {
   const slug = (branch.split("/").pop() ?? branch).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -62,7 +70,8 @@ export async function forkableCopy(session: string, note: string): Promise<strin
 async function herdr(args: string[], signal?: AbortSignal) {
   try {
     const { stdout } = await exec("herdr", args, { signal, maxBuffer: 16 << 20 });
-    return JSON.parse(stdout || "{}");
+    // `pane run` may print plain text; only parse JSON-looking output (bad JSON still throws).
+    return /^\s*[{[]/.test(stdout) ? JSON.parse(stdout) : {};
   } catch (error) {
     const err = error as { stderr?: string; message: string };
     throw new Error(`herdr ${args.slice(0, 2).join(" ")} failed: ${err.stderr?.trim() || err.message}`);
@@ -102,21 +111,25 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "spawn_worktree",
     label: "Spawn Worktree",
-    description: "Create a herdr git worktree from a herdr workspace, copy env files, run pnpm install, and start a pi agent there on a fork of the current session, kicked off with the given prompt. Returns immediately after the kickoff is sent.",
-    promptSnippet: "Create a herdr worktree and start a forked pi agent in it on a task",
+    description: "Create a herdr git worktree from a herdr workspace, copy env files, run pnpm install, and start either a pi agent on a fork of the current session, or Claude Code on the chosen account (no fork), kicked off with the given prompt. Returns immediately after the kickoff is sent.",
+    promptSnippet: "Create a herdr worktree and start a pi (forked) or Claude Code agent in it on a task",
     promptGuidelines: [
       "Use spawn_worktree when the user wants a task carried out in a separate worktree. Pass the source workspace by its herdr label or repo name (no lookup needed), a conventional branch name like feat/<ticket>-<slug>, and a kickoff that states the plan; call it once per repo for multi-repo tasks.",
+      "spawn_worktree requires `agent`; never guess the account, ask the user if they didn't say. When agent is not pi the new agent sees only the kickoff, so write it self-contained: goal, plan, relevant files, decisions made, constraints.",
     ],
     parameters: Type.Object({
       workspace: Type.String({ description: "Source workspace: herdr label, repo name, or ID of the main checkout (e.g. rearview, spk)" }),
       branch: Type.String({ minLength: 1, description: "Branch name to create, e.g. feat/jda-858-siren-check" }),
+      agent: StringEnum(["pi", "claude-personal", "claude-vo2", "claude-lvmh"] as const, {
+        description: "Agent to start. Never guess; ask the user if not stated. pi = forked pi session, Personal account only (personal projects). claude-vo2 / claude-lvmh for work projects; LVMH always via claude-lvmh (maison). claude-* = fresh Claude Code, no fork.",
+      }),
       label: Type.Optional(Type.String({ description: "Short herdr workspace label" })),
-      kickoff: Type.String({ minLength: 1, description: "First prompt for the forked agent: the plan and where to start" }),
+      kickoff: Type.String({ minLength: 1, description: "First prompt for the new agent: the plan and where to start. For claude-* (no fork) it must be self-contained: goal, plan, relevant files, decisions, constraints" }),
     }),
-    async execute(_id, { workspace, branch, label, kickoff }, signal, onUpdate, ctx) {
+    async execute(_id, { workspace, branch, agent, label, kickoff }, signal, onUpdate, ctx) {
       if (process.env.HERDR_ENV !== "1") throw new Error("spawn_worktree requires running inside herdr");
       const session = ctx.sessionManager.getSessionFile();
-      if (!session) throw new Error("spawn_worktree requires a persisted session to fork");
+      if (agent === "pi" && !session) throw new Error("spawn_worktree requires a persisted session to fork");
       const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: undefined });
 
       const source = resolveWorkspace((await herdr(["workspace", "list"], signal)).result.workspaces, workspace);
@@ -149,13 +162,19 @@ export default function (pi: ExtensionAPI) {
         }
       }
 
-      progress("Starting pi…");
+      progress(`Starting ${agent}…`);
       const name = agentName(branch);
-      const fork = await forkableCopy(session, `Worktree ready at ${path} on branch ${branch}. You are now the agent running in this worktree; continue from the next message.`);
-      try {
-        await herdr(["agent", "start", name, "--kind", "pi", "--pane", pane, "--timeout", "60000", "--", "--fork", fork, "--name", title], signal);
-      } finally {
-        await rm(dirname(fork), { recursive: true, force: true }); // pi copied it into its own session store
+      if (agent === "pi") {
+        const fork = await forkableCopy(session!, `Worktree ready at ${path} on branch ${branch}. You are now the agent running in this worktree; continue from the next message.`);
+        try {
+          await herdr(["agent", "start", name, "--kind", "pi", "--pane", pane, "--timeout", "60000", "--", "--fork", fork, "--name", title], signal);
+        } finally {
+          await rm(dirname(fork), { recursive: true, force: true }); // pi copied it into its own session store
+        }
+      } else {
+        // herdr types `claude` into the fish shell, where `claude` is an fzf picker function; shadow it with the chosen account (leading space keeps it out of history).
+        await herdr(["pane", "run", pane, ` function claude; ${CLAUDE_ACCOUNTS[agent]}; end`], signal);
+        await herdr(["agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", "60000", "--", "--name", title], signal);
       }
       await herdr(["agent", "prompt", name, kickoff], signal);
       await herdr(["workspace", "focus", created.workspace.workspace_id], signal);

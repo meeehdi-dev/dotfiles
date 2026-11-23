@@ -11,6 +11,7 @@ const piRoot = process.env.PI_TEST_PACKAGE_ROOT ?? join(install, "releases", rea
 const piRequire = createRequire(join(piRoot, "package.json"));
 const jiti = piRequire("jiti").createJiti(import.meta.url, { alias: {
   "@earendil-works/pi-coding-agent": join(piRoot, "dist/index.js"),
+  "@earendil-works/pi-ai": join(piRoot, "../pi-ai/dist/index.js"),
   typebox: piRequire.resolve("typebox"),
 } });
 const mod = await jiti.import(new URL("../spawn-worktree.ts", import.meta.url).pathname);
@@ -92,4 +93,10 @@ test("resolveWorkspace matches id, label or repo name among primary workspaces",
   assert.throws(() => mod.resolveWorkspace(ws, "jda-858"), /No primary workspace/);
   assert.throws(() => mod.resolveWorkspace(ws, "w3"), /No primary workspace/);
   assert.throws(() => mod.resolveWorkspace(ws, "dup"), /ambiguous/);
+});
+
+test("CLAUDE_ACCOUNTS match the launchers in config.fish", () => {
+  const fish = readFileSync(new URL("../../../../.config/fish/config.fish", import.meta.url), "utf8");
+  assert.equal(Object.keys(mod.CLAUDE_ACCOUNTS).length, 3);
+  for (const body of Object.values(mod.CLAUDE_ACCOUNTS)) assert.ok(fish.includes(body), body);
 });
