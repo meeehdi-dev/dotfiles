@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# PATH shim used only by `maison` (see config.fish): maison runs `claude --settings '{apiKeyHelper, statusLine}'`,
-# and that flag beats settings.json. Drop its statusLine so the profile's own one (usage bars) applies.
+# PATH shim used only by `maison` (see config.fish): maison runs `claude --settings <file or JSON>` with
+# {apiKeyHelper, statusLine, permissions}, and that flag beats settings.json. Drop its statusLine so the
+# profile's own one (usage bars) applies.
 PATH=${PATH#"$(dirname "$0")":}
 args=() prev=""
 for a in "$@"; do
   # a value jq can't parse is kept as is, so auth never breaks
-  [ "$prev" = --settings ] && a=$(jq -c 'del(.statusLine)' <<<"$a" 2>/dev/null || printf '%s' "$a")
+  if [ "$prev" = --settings ]; then
+    if [ -f "$a" ]; then
+      # maison rewrites its file each launch, so a fixed sibling copy is never stale
+      out="${a%.json}.no-statusline.json"
+      (umask 077; jq 'del(.statusLine)' "$a" >"$out") 2>/dev/null && a=$out
+    else
+      a=$(jq -c 'del(.statusLine)' <<<"$a" 2>/dev/null || printf '%s' "$a")
+    fi
+  fi
   args+=("$a") prev=$a
 done
 exec claude "${args[@]}"
