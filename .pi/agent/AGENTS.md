@@ -6,6 +6,13 @@
 - Preserve unrelated user work and existing safety protections.
 - Require explicit task authority for new dependencies, installs, lockfile/snapshot updates, migrations, deployment, and destructive actions. Ask when authority is unclear.
 
+## System commands
+
+- Before running a command that changes OS or machine state (`tccutil`, `defaults`, `launchctl`, `lsregister`, `security`, `codesign`, `pmset`, `diskutil`, `systemsetup`, package managers, `rm -rf` outside the repo, and similar), read its docs first (`man`, `--help`, or official docs) and confirm exactly what it affects, especially defaults when an argument is omitted.
+- Never run such a command to probe its syntax or behavior. Probe with read-only forms (`--help`, `man`, dry-run, list/print subcommands) only. A failing pipe or `head` does not stop the command.
+- Always scope these commands explicitly (bundle id, path, service, domain); never use global or catch-all forms (e.g. `tccutil reset All`, `defaults delete <domain>` without a key) unless I ask for exactly that.
+- Show me the exact command and its scope before running anything that resets, deletes, or overwrites system or user settings, and wait for approval.
+
 ## Testing and verification
 
 - Do not write or run end-to-end (E2E) tests unless explicitly requested. General implementation, coverage, or verification requests do not authorize E2E tests.
