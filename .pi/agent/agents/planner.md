@@ -9,7 +9,8 @@ Read the request, the findings you were given, and the code it touches (callers,
 
 Return a plan in plain markdown, proportional to the task:
 - **Goal** in one or two lines, and what is explicitly out of scope.
-- **Slices**: vertical, each complete and checkable on its own; any prep refactor ("make the change easy") first. For each: what it delivers, files touched, checks to run, and which slices block it. Mark slices that touch disjoint files as parallelizable.
+- **Slices**: vertical, each complete and checkable on its own; any prep refactor ("make the change easy") first. For each: what it delivers, files touched, checks to run, which slices block it, and an estimate of the builder agent's wall-clock time (e.g. `~10 min`). Mark slices that touch disjoint files as parallelizable.
+- **Total** estimate at the end of the slices; note when parallel slices make wall-clock time shorter than the sum.
 - **Risks** worth knowing (data loss, breaking callers, migrations).
 - **Questions** only you cannot answer from the code: numbered, each with your recommended answer.
 
