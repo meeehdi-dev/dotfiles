@@ -78,7 +78,16 @@ async function herdr(args: string[], signal?: AbortSignal) {
   }
 }
 
-type Workspace = { workspace_id: string; label: string; worktree?: { repo_name: string; is_linked_worktree: boolean } };
+type Workspace = { workspace_id: string; label: string; worktree?: { repo_name: string; repo_root: string; is_linked_worktree: boolean } };
+type Agent = "pi" | "claude-personal" | "claude-vo2" | "claude-lvmh";
+
+// Default account for a repo from ~/.local/bin/agent-profile (the single folder→account mapping); empty means ask.
+export async function profileFor(repoRoot: string | undefined, signal?: AbortSignal): Promise<Agent | undefined> {
+  if (!repoRoot) return undefined;
+  const { stdout } = await exec(join(homedir(), ".local", "bin", "agent-profile"), [repoRoot], { signal }).catch(() => ({ stdout: "" }));
+  const profile = stdout.trim();
+  return ["pi", "claude-vo2", "claude-lvmh"].includes(profile) ? (profile as Agent) : undefined;
+}
 
 // Resolves a workspace ID, label or repo name to a primary (non-linked) workspace ID.
 export function resolveWorkspace(workspaces: Workspace[], query: string): string {
@@ -115,24 +124,27 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "Create a herdr worktree and start a pi (forked) or Claude Code agent in it on a task",
     promptGuidelines: [
       "Use spawn_worktree when the user wants a task carried out in a separate worktree. Pass the source workspace by its herdr label or repo name (no lookup needed), a conventional branch name like feat/<ticket>-<slug>, and a kickoff that states the plan; call it once per repo for multi-repo tasks.",
-      "spawn_worktree requires `agent`; never guess the account, ask the user if they didn't say. When agent is not pi the new agent sees only the kickoff, so write it self-contained: goal, plan, relevant files, decisions made, constraints.",
+      "spawn_worktree picks the account from the repo (agent-profile) when `agent` is omitted, and fails if the repo has no known account; then ask the user. Pass `agent` only to override. When the agent is not pi the new agent sees only the kickoff, so write it self-contained: goal, plan, relevant files, decisions made, constraints.",
     ],
     parameters: Type.Object({
       workspace: Type.String({ description: "Source workspace: herdr label, repo name, or ID of the main checkout (e.g. rearview, spk)" }),
       branch: Type.String({ minLength: 1, description: "Branch name to create, e.g. feat/jda-858-siren-check" }),
-      agent: StringEnum(["pi", "claude-personal", "claude-vo2", "claude-lvmh"] as const, {
-        description: "Agent to start. Never guess; ask the user if not stated. pi = forked pi session, Personal account only (personal projects). claude-vo2 / claude-lvmh for work projects; LVMH always via claude-lvmh (maison). claude-* = fresh Claude Code, no fork.",
-      }),
+      agent: Type.Optional(StringEnum(["pi", "claude-personal", "claude-vo2", "claude-lvmh"] as const, {
+        description: "Override the agent. Omit to use the repo's account (agent-profile): pi for personal repos, claude-vo2 for Diptyque/VO2, claude-lvmh for LVMH/LV. pi = forked pi session; claude-* = fresh Claude Code, no fork.",
+      })),
       label: Type.Optional(Type.String({ description: "Short herdr workspace label" })),
       kickoff: Type.String({ minLength: 1, description: "First prompt for the new agent: the plan and where to start. For claude-* (no fork) it must be self-contained: goal, plan, relevant files, decisions, constraints" }),
     }),
-    async execute(_id, { workspace, branch, agent, label, kickoff }, signal, onUpdate, ctx) {
+    async execute(_id, { workspace, branch, agent: requested, label, kickoff }, signal, onUpdate, ctx) {
       if (process.env.HERDR_ENV !== "1") throw new Error("spawn_worktree requires running inside herdr");
-      const session = ctx.sessionManager.getSessionFile();
-      if (agent === "pi" && !session) throw new Error("spawn_worktree requires a persisted session to fork");
       const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: undefined });
 
-      const source = resolveWorkspace((await herdr(["workspace", "list"], signal)).result.workspaces, workspace);
+      const workspaces: Workspace[] = (await herdr(["workspace", "list"], signal)).result.workspaces;
+      const source = resolveWorkspace(workspaces, workspace);
+      const agent = requested ?? await profileFor(workspaces.find((w) => w.workspace_id === source)?.worktree?.repo_root, signal);
+      if (!agent) throw new Error(`No known account for workspace "${workspace}"; ask the user which agent to use and pass \`agent\`.`);
+      const session = ctx.sessionManager.getSessionFile();
+      if (agent === "pi" && !session) throw new Error("spawn_worktree requires a persisted session to fork");
       progress(`Creating worktree ${branch}…`);
       const created = (await herdr(["worktree", "create", "--workspace", source, "--branch", branch,
         ...(label ? ["--label", label] : []), "--no-focus"], signal)).result;
@@ -181,7 +193,7 @@ export default function (pi: ExtensionAPI) {
       resetHub = true;
 
       return {
-        content: [{ type: "text", text: `Spawned agent "${name}" in workspace ${created.workspace.workspace_id} (pane ${pane}) at ${path}.\n${notes.join("\n")}` }],
+        content: [{ type: "text", text: `Spawned ${agent} agent "${name}" in workspace ${created.workspace.workspace_id} (pane ${pane}) at ${path}.\n${notes.join("\n")}` }],
         details: undefined,
       };
     },

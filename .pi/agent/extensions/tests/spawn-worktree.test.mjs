@@ -100,3 +100,12 @@ test("CLAUDE_ACCOUNTS match the launchers in config.fish", () => {
   assert.equal(Object.keys(mod.CLAUDE_ACCOUNTS).length, 3);
   for (const body of Object.values(mod.CLAUDE_ACCOUNTS)) assert.ok(fish.includes(body), body);
 });
+
+test("profileFor maps repos through agent-profile, empty means ask", async () => {
+  const home = homedir();
+  assert.equal(await mod.profileFor(join(home, "code/vo2/diptyque/shopify")), "claude-vo2");
+  assert.equal(await mod.profileFor(join(home, "code/vo2/lvmh/hld-jrdalm-jardin-alim-on-gcp")), "claude-lvmh");
+  assert.equal(await mod.profileFor(join(home, "code/spk")), "pi");
+  assert.equal(await mod.profileFor(tmpdir()), undefined);
+  assert.equal(await mod.profileFor(undefined), undefined);
+});

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Prints the agent profile (pi, claude-vo2, claude-lvmh) for a directory, or nothing when unknown (ask).
+# With --jira, prints the Jira account instead (diptyque, lvmh, vo2), or nothing.
+# Worktrees resolve to their main checkout, so ~/.herdr/worktrees/* follow their repo.
+# Usage: agent-profile [--jira] [dir]
+set -uo pipefail
+
+jira=0; [ "${1:-}" = --jira ] && { jira=1; shift; }
+dir=${1:-$PWD}
+code=${AGENT_PROFILE_CODE:-$HOME/code}
+
+common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && dir=$(dirname "$common")
+dir=$(cd "$dir" 2>/dev/null && pwd -P) || exit 0
+code=$(cd "$code" 2>/dev/null && pwd -P) || exit 0
+
+case "$dir/" in
+  "$code"/vo2/diptyque/*) profile=claude-vo2 account=diptyque ;;
+  "$code"/vo2/lvmh/* | "$code"/vo2/lv/*) profile=claude-lvmh account=lvmh ;;
+  "$code"/vo2/*) profile=claude-vo2 account=vo2 ;;
+  "$code"/*) profile=pi account= ;;
+  *) exit 0 ;;
+esac
+
+if [ $jira = 1 ]; then [ -n "$account" ] && echo "$account"; else echo "$profile"; fi

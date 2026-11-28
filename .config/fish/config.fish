@@ -83,8 +83,22 @@ end
 # pi-claude-code: pin to Personal; an explicit CLAUDE_CONFIG_DIR selects a different Keychain login than unset
 set -gx PI_CLAUDE_CODE_CONFIG_DIR $HOME/.claude
 
+# Work folders pick their account (agent-profile); elsewhere, or with --pick, choose in fzf.
 function claude
-    set -l profile (printf '%s\n' None Personal VO2 LVMH | fzf --prompt='Claude account> ')
+    set -l profile
+    if test "$argv[1]" = --pick
+        set -e argv[1]
+    else
+        switch (agent-profile)
+            case claude-vo2
+                set profile VO2
+            case claude-lvmh
+                set profile LVMH
+        end
+    end
+    if test -z "$profile"
+        set profile (printf '%s\n' None Personal VO2 LVMH | fzf --prompt='Claude account> ')
+    end
     if test -z "$profile"
         return
     end
@@ -100,3 +114,14 @@ function claude
             env CLAUDE_CONFIG_DIR="$HOME/.claude-lvmh" PATH="$HOME/.claude/maison:$PATH" maison $argv
     end
 end
+
+# acli: one config dir per Jira account, picked from the repo (agent-profile --jira); agents inherit it.
+function __acli_config_dir --on-variable PWD
+    set -l account (agent-profile --jira)
+    if test -n "$account"
+        set -gx ACLI_CONFIG_DIR $HOME/.config/acli-$account
+    else
+        set -e ACLI_CONFIG_DIR
+    end
+end
+__acli_config_dir
