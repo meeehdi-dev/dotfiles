@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Remove herdr worktrees whose branch has a merged GitHub PR at exactly the worktree's HEAD.
+# Remove herdr worktrees whose branch has a merged GitHub PR containing the worktree's HEAD
+# (exact match, or HEAD is an ancestor, e.g. the PR got a "merge main" commit on GitHub).
 # Usage: herdr-worktree-gc [--dry-run]
 set -uo pipefail
 
@@ -16,8 +17,13 @@ for ws in $primaries; do
          | [.open_workspace_id, .branch, .path] | @tsv' <<<"$wl" |
   while IFS=$'\t' read -r wid branch path; do
     head=$(git -C "$path" rev-parse HEAD 2>/dev/null) || continue
-    pr=$(cd "$root" && gh pr list --head "$branch" --state merged --limit 20 --json number,headRefOid \
-           -q "[.[] | select(.headRefOid == \"$head\")][0].number // empty" 2>/dev/null)
+    pr=
+    while read -r num oid; do
+      # PR head may only exist on GitHub; fetch it by sha if missing.
+      git -C "$root" cat-file -e "$oid^{commit}" 2>/dev/null || git -C "$root" fetch -q origin "$oid" 2>/dev/null || continue
+      git -C "$root" merge-base --is-ancestor "$head" "$oid" && { pr=$num; break; }
+    done < <(cd "$root" && gh pr list --head "$branch" --state merged --limit 20 --json number,headRefOid \
+               -q '.[] | "\(.number) \(.headRefOid)"' 2>/dev/null)
     [ -n "$pr" ] || continue
     if [ $dry = 1 ]; then log "would remove $path ($branch, PR #$pr)"; continue; fi
     if herdr worktree remove --workspace "$wid" >/dev/null; then
