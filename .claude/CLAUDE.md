@@ -19,11 +19,13 @@
 - Use Conventional Commits for commit messages.
 - Before committing or pushing, check credentials non-interactively: `echo | gpg --batch --pinentry-mode error --local-user "$(git config user.signingkey)" --sign -o /dev/null` and `ssh-add -l`. If either fails, stop and ask me to unlock them; a GPG prompt hangs the session and breaks the terminal display.
 
-## Jira and Cloudflare
+## Jira, Cloudflare, and Coolify
 
 - Use `acli` for Jira, Confluence, and other Atlassian work. fish sets `ACLI_CONFIG_DIR` per repo (`agent-profile --jira` names the expected account); never run `acli ... auth` or switch accounts. If it says unauthorized or the account looks wrong, stop and ask me.
 - Use the `cf` CLI for Cloudflare actions and load the `cf-cli` skill. Use Wrangler only in projects that already have a Wrangler config. If `cf auth whoami` fails, ask me to run `cf auth login`.
 - Cloudflare writes (create, update, delete, deploy) need explicit task authority; preview them with `--dry-run` first.
+- Use the `coolify` CLI for Coolify work; pass `--context <name>` instead of switching the default (`context use`/`set-default`), and never add, edit, or delete contexts or tokens. If `coolify context verify` fails, stop and ask me.
+- Coolify writes (deploy, start/stop/restart, create, update, delete, env changes) need explicit task authority; the CLI has no dry-run, so show me the exact command first. Never pass `--show-sensitive` unless I ask.
 
 ## Subagents
 
