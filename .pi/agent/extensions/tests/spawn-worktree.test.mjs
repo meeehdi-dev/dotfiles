@@ -109,3 +109,16 @@ test("profileFor maps repos through agent-profile, empty means ask", async () =>
   assert.equal(await mod.profileFor(tmpdir()), undefined);
   assert.equal(await mod.profileFor(undefined), undefined);
 });
+
+test("trustClaudeProject sets the trust flag and keeps the rest of .claude.json", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "spawn-wt-trust-"));
+  writeFileSync(join(dir, ".claude.json"), JSON.stringify({ userID: "u", projects: { "/wt": { allowedTools: ["x"] } } }));
+  await mod.trustClaudeProject(dir, "/wt");
+  await mod.trustClaudeProject(dir, "/other");
+  const config = JSON.parse(readFileSync(join(dir, ".claude.json"), "utf8"));
+  assert.equal(config.userID, "u");
+  assert.deepEqual(config.projects["/wt"], { allowedTools: ["x"], hasTrustDialogAccepted: true });
+  assert.equal(config.projects["/other"].hasTrustDialogAccepted, true);
+  for (const body of Object.values(mod.CLAUDE_ACCOUNTS)) assert.match(body, /CLAUDE_CONFIG_DIR="\$HOME\/[^"]+"/);
+  rmSync(dir, { recursive: true });
+});

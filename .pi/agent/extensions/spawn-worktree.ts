@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, access, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, access, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { promisify } from "node:util";
@@ -19,6 +19,18 @@ export const CLAUDE_ACCOUNTS: Record<string, string> = {
   "claude-vo2": 'env CLAUDE_CONFIG_DIR="$HOME/.claude-vo2" claude $argv',
   "claude-lvmh": 'env CLAUDE_CONFIG_DIR="$HOME/.claude-lvmh" PATH="$HOME/.claude/maison:$PATH" maison $argv',
 };
+
+// Pre-accepts Claude Code's trust dialog for the worktree (nested repos no longer inherit a parent's trust).
+// shortcut: Claude rewrites this file on exit, so a session closing during this read-modify-write may drop it; then the dialog just shows once.
+export async function trustClaudeProject(configDir: string, path: string): Promise<void> {
+  const file = join(configDir, ".claude.json");
+  const config = JSON.parse(await readFile(file, "utf8"));
+  config.projects ??= {};
+  config.projects[path] = { ...config.projects[path], hasTrustDialogAccepted: true };
+  const tmp = `${file}.spawn-${process.pid}`;
+  await writeFile(tmp, JSON.stringify(config, null, 2), { mode: 0o600 });
+  await rename(tmp, file);
+}
 
 export function agentName(branch: string): string {
   const slug = (branch.split("/").pop() ?? branch).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
@@ -184,6 +196,8 @@ export default function (pi: ExtensionAPI) {
           await rm(dirname(fork), { recursive: true, force: true }); // pi copied it into its own session store
         }
       } else {
+        const configDir = CLAUDE_ACCOUNTS[agent].match(/CLAUDE_CONFIG_DIR="\$HOME\/([^"]+)"/)![1];
+        await trustClaudeProject(join(homedir(), configDir), path).catch((error) => notes.push(`Trust pre-accept failed: ${(error as Error).message}`));
         // herdr types `claude` into the fish shell, where `claude` is an fzf picker function; shadow it with the chosen account (leading space keeps it out of history).
         await herdr(["pane", "run", pane, ` function claude; ${CLAUDE_ACCOUNTS[agent]}; end`], signal);
         await herdr(["agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", "60000", "--", "--name", title], signal);
