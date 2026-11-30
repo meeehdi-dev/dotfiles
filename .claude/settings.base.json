@@ -1,6 +1,7 @@
 {
   "theme": "dark",
   "model": "opus",
+  "autoMemoryEnabled": false,
   "permissions": {
     "defaultMode": "auto"
   },
