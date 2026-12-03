@@ -1,4 +1,4 @@
-// Synced with upstream pi example (1.5.2); local patch: agent discovery context.
+// Synced with upstream pi example (1.8.0); local patch: agent discovery context.
 /**
  * Subagent Tool - Delegate tasks to specialized agents
  *
@@ -533,8 +533,9 @@ async function runSingleAgent(
 			}
 
 			proc.stdout?.on("data", (data) => {
-				buffer += data.toString();
-				const lines = buffer.split("\n");
+				// Split only the new text, so a long line arriving in many chunks is not rescanned per chunk.
+				const lines = data.toString().split("\n");
+				lines[0] = buffer + lines[0];
 				buffer = lines.pop() || "";
 				for (const line of lines) processLine(line);
 			});
