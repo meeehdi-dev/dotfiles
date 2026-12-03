@@ -24,7 +24,7 @@
 - Git is read-only unless explicitly authorized. Authority to change code does not authorize publishing, worktree cleanup, or rewriting history.
 - Use the `gh` CLI when possible for GitHub operations.
 - Use Conventional Commits for commit messages.
-- Before committing or pushing, check credentials non-interactively: `echo | gpg --batch --pinentry-mode error --local-user "$(git config user.signingkey)" --sign -o /dev/null` and `ssh-add -l`. If either fails, stop and ask me to unlock them; a GPG prompt hangs the session and breaks the terminal display.
+- A hook runs `git-creds-check` before every `git commit`/`git push` and blocks it while GPG or SSH is locked. When it blocks, stop and ask me to unlock them; never work around it (a GPG prompt hangs the session).
 
 ## Jira, Cloudflare, Coolify, Shopify, and Heroku
 

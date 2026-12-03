@@ -3,7 +3,7 @@
 # - Links CLAUDE.md, workflow/ (statusline), agents/*.md, rules/agents.md (relative
 #   links, like stow), plus skills/gh and skills/herdr from ~/.agents/skills (shared with pi). Never replaces a real file or folder, or a symlink pointing elsewhere (even dangling).
 # - Removes dangling symlinks in skills/, agents/, rules/ whose chain ends inside dotfiles (e.g. retired /work skills, wf-* agents).
-# - Merges statusLine, the ponytail marketplace and enabledPlugins into settings.json with jq,
+# - Merges statusLine, the git-creds-check PreToolUse hook (Bash), the ponytail marketplace and enabledPlugins into settings.json with jq,
 #   removing only the exact obsolete phase-hook registrations. Other keys are kept; writes only on change.
 #   A key the user set differently, or invalid JSON, skips that whole config dir.
 # - Deep-merges settings.base.json (shared settings) into settings.json; a key the dir already has wins.
@@ -83,6 +83,7 @@ done
 hook='{"matcher":"Skill|Agent","hooks":[{"type":"command","command":"bash ~/.claude/workflow/phase-hook.sh"}]}'
 prompt_hook='{"hooks":[{"type":"command","command":"bash ~/.claude/workflow/phase-hook.sh"}]}'
 statusline='{"type":"command","command":"bash ~/.claude/workflow/statusline.sh"}'
+creds_hook='{"matcher":"Bash","hooks":[{"type":"command","command":"~/.local/bin/git-creds-check --hook"}]}'
 base=$(cat "$src/settings.base.json") || exit 1
 market='{"source":{"source":"github","repo":"DietrichGebert/ponytail"}}'
 # Prints {conflicts, settings}. A conflict is a workflow key already set to something else.
@@ -97,6 +98,7 @@ merge='
       ($base * .)
       | (if (.hooks.PreToolUse? | type) == "array" then .hooks.PreToolUse |= map(select(. != $hook)) else . end)
       | (if (.hooks.UserPromptSubmit? | type) == "array" then .hooks.UserPromptSubmit |= map(select(. != $ph)) else . end)
+      | .hooks.PreToolUse |= (. // [] | if index([$ch]) then . else . + [$ch] end)
       | .statusLine //= $sl
       | .extraKnownMarketplaces.ponytail //= $mk
       | .enabledPlugins["ponytail@ponytail"] //= true
@@ -110,7 +112,7 @@ for cfg in "$@"; do
   if [ -L "$file" ]; then echo "skip $cfg: settings.json is a symlink"; status=1; continue; fi
   if [ -e "$file" ]; then cur=$(cat "$file") || { echo "skip $cfg: cannot read settings.json"; status=1; continue; }
   else cur='{}'; fi
-  out=$(jq -e --argjson hook "$hook" --argjson ph "$prompt_hook" --argjson sl "$statusline" --argjson mk "$market" --argjson base "$base" \
+  out=$(jq -e --argjson hook "$hook" --argjson ph "$prompt_hook" --argjson sl "$statusline" --argjson ch "$creds_hook" --argjson mk "$market" --argjson base "$base" \
     'if type == "object" then . else error("not an object") end | '"$merge" <<<"$cur" 2>/dev/null) \
     || { echo "skip $cfg: settings.json is not a JSON object, or a workflow key has an unexpected type"; status=1; continue; }
   conflicts=$(jq -r '.conflicts | join(", ")' <<<"$out")
