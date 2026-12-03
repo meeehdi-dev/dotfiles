@@ -29,10 +29,11 @@ jq -n --argjson h "$hook" --argjson ph "$prompt_hook" --argjson c "$custom" --ar
 # link.sh writes only into the explicitly supplied disposable fixture dirs.
 bash "$ROOT/link.sh" "$T/config" "$T/fresh" > "$T/install-output"
 check 'existing worktree preference and unrelated settings preserved' jq -e '.worktree.baseRef == "custom" and .unrelated == true' "$T/config/settings.json"
-check 'only exact old hook registrations removed' jq -e --argjson c "$custom" --argjson m "$mixed" \
-  '.hooks.PreToolUse == [$c,$m] and .hooks.UserPromptSubmit == [] and .hooks.Stop == [$c]' "$T/config/settings.json"
-check 'fresh settings have no phase hooks or worktree preference' jq -e \
-  '(has("worktree") | not) and (has("hooks") | not)' "$T/fresh/settings.json"
+creds='{"matcher":"Bash","hooks":[{"type":"command","command":"~/.local/bin/git-creds-check --hook"}]}'
+check 'only exact old hook registrations removed' jq -e --argjson c "$custom" --argjson m "$mixed" --argjson g "$creds" \
+  '.hooks.PreToolUse == [$c,$m,$g] and .hooks.UserPromptSubmit == [] and .hooks.Stop == [$c]' "$T/config/settings.json"
+check 'fresh settings have only the creds hook and no worktree preference' jq -e --argjson g "$creds" \
+  '(has("worktree") | not) and .hooks == {PreToolUse: [$g]}' "$T/fresh/settings.json"
 check 'statusline still installed' jq -e '.statusLine.command == "bash ~/.claude/workflow/statusline.sh"' "$T/fresh/settings.json"
 cp "$T/config/settings.json" "$T/before"
 bash "$ROOT/link.sh" "$T/config" > "$T/repeat-output"
