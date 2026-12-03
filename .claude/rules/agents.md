@@ -23,10 +23,10 @@
 
 ## Subagents
 
-- Planning requests go to `planner` (after `explorer` when the cause or code location is unknown). Show the plan in chat; use Plannotator only when I ask for it.
-- Building goes to `builder`; run builders in parallel when slices touch disjoint files.
-- Reviewing goes to `reviewer`.
-- I glue the steps together: don't chain plan → build → review automatically unless I ask. Handle small tasks directly.
+- Planning requests always go to `planner` (after `explorer` when the cause or code location is unknown); never plan inline. Show the plan in chat; use Plannotator only when I ask for it.
+- Building always goes to `builder`, even for a single slice; run builders in parallel when slices touch disjoint files.
+- Reviewing always goes to `reviewer`; never review inline.
+- I glue the steps together: don't chain plan → build → review automatically unless I ask. Handle other small tasks (not a plan, build, or review request) directly.
 
 ## Communication
 

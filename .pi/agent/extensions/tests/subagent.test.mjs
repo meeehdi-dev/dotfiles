@@ -77,6 +77,7 @@ test("subagent discovery advertises fresh user metadata and routing only while t
   await inject(event, ctx);
   const section = event.systemPromptOptions.sections.subagents;
   assert.match(section, /helper \(user\): Focused implementation/);
+  assert.match(section, /even for one slice/);
   assert.match(section, /planning → planner/);
   assert.match(section, /Never chain steps automatically unless asked/);
   assert.match(section, /Delegation grants no additional authority/);
