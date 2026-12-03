@@ -37,6 +37,7 @@
 - Shopify writes (theme push/publish/delete, app deploy/release, `store execute` mutations, bulk operations, store create/delete) need explicit task authority; show me the exact command and target store first.
 - Use the `heroku` CLI for Heroku work and always pass `--app <name>` instead of relying on the git remote. Never run `heroku login`, `logout`, or `authorizations:*`, and never print `auth:token`; if `heroku auth:whoami` fails, stop and ask me.
 - Heroku writes (deploys/pushes, `config:set/unset`, `ps:scale`, restart, `run`, addons create/destroy, `pg:reset`/`pg:promote`, app create/destroy) need explicit task authority; the CLI has no dry-run, so show me the exact command and target app first. Don't dump `heroku config` values unless I ask.
+- Before concluding that access or a permission is missing (`heroku access`, `config:get` forbidden, a CLI 401/403), read the full, unfiltered output (no `head`, `tail` or `grep`), then retry the failing read once. Report a blocker only with the exact command and its full output.
 
 ## Subagents
 
