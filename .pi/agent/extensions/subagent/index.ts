@@ -176,6 +176,7 @@ interface SingleResult {
 	errorMessage?: string;
 	terminationSignal?: NodeJS.Signals;
 	step?: number;
+	sessionFile?: string;
 	startedAt?: number;
 	endedAt?: number;
 	lastEventAt?: number;
@@ -399,6 +400,50 @@ function createUnstartedResult(
 	};
 }
 
+function childSessionDir(parentFile: string): string {
+	return path.join(path.dirname(parentFile), path.basename(parentFile, ".jsonl"));
+}
+
+function childSessionFile(parentFile: string, toolCallId: string, index: number): string {
+	return path.join(childSessionDir(parentFile), `${toolCallId.replace(/[^\w.-]/g, "_")}-${index}.jsonl`);
+}
+
+// After /fork or /clone the parent file changes, so also look in sibling child dirs.
+function findChildSessionFile(parentFile: string, toolCallId: string, index: number): string {
+	const current = childSessionFile(parentFile, toolCallId, index);
+	if (fs.existsSync(current)) return current;
+	const name = path.basename(current);
+	try {
+		for (const d of fs.readdirSync(path.dirname(parentFile), { withFileTypes: true })) {
+			const candidate = path.join(path.dirname(parentFile), d.name, name);
+			if (d.isDirectory() && fs.existsSync(candidate)) return candidate;
+		}
+	} catch {
+		/* fall through */
+	}
+	return current;
+}
+
+// Session files currently used by a running child; a second concurrent writer would corrupt it.
+const activeSessions = new Set<string>();
+
+function sessionNote(r: SingleResult): string {
+	return r.sessionFile ? `\nSession: ${r.sessionFile}` : "";
+}
+
+function lastSessionOutput(file: string): string {
+	const messages: Message[] = [];
+	for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+		try {
+			const entry = JSON.parse(line);
+			if (entry.type === "message") messages.push(entry.message);
+		} catch {
+			/* skip partial line */
+		}
+	}
+	return getFinalOutput(messages);
+}
+
 async function runSingleAgent(
 	dispatchDefaults: DispatchDefaults,
 	resolvedAgent: ResolvedAgent,
@@ -408,6 +453,7 @@ async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
+	sessionFile?: string,
 ): Promise<SingleResult> {
 	if (signal?.aborted) {
 		return createUnstartedResult(agentName, task, step, "aborted", "Subagent was aborted before starting");
@@ -426,7 +472,7 @@ async function runSingleAgent(
 		);
 	}
 
-	const args: string[] = ["--mode", "json", "-p", "--no-session"];
+	const args: string[] = ["--mode", "json", "-p", ...(sessionFile ? ["--session", sessionFile] : ["--no-session"])];
 	const inheritsDispatchConfig = !agent.model;
 	const model = agent.model ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
@@ -448,6 +494,7 @@ async function runSingleAgent(
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 		model,
 		step,
+		sessionFile,
 	};
 
 	let lastEmit = 0;
@@ -681,6 +728,9 @@ const SubagentParams = Type.Object({
 		Type.Boolean({ description: "Prompt before running project-local agents. Default: true.", default: true }),
 	),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process (single mode)" })),
+	session: Type.Optional(
+		Type.String({ description: "Child session file (from an earlier result) to continue; single mode only" }),
+	),
 });
 
 export default function (pi: ExtensionAPI) {
@@ -705,6 +755,58 @@ export default function (pi: ExtensionAPI) {
 		if (details?.isError) return { isError: true };
 	});
 
+	// After a parent restart, orphaned subagent calls get a real result (not persisted) pointing at the child sessions.
+	pi.on("context", (event, ctx) => {
+		const parentFile = ctx.sessionManager.getSessionFile();
+		if (!parentFile) return;
+		const answered = new Set<string>();
+		for (const m of event.messages) if (m.role === "toolResult") answered.add(m.toolCallId);
+		const out: typeof event.messages = [];
+		let changed = false;
+		const pending: any[] = [];
+		const flush = () => {
+			out.push(...pending.splice(0));
+		};
+		for (const m of event.messages) {
+			if (m.role !== "toolResult") flush();
+			out.push(m);
+			// transformMessages drops these, so a result for their calls would be an orphan
+			if (m.role !== "assistant" || m.stopReason === "aborted" || m.stopReason === "error") continue;
+			for (const part of m.content) {
+				if (part.type !== "toolCall" || part.name !== "subagent" || answered.has(part.id) || !part.id.trim()) continue;
+				{
+					const a = part.arguments as any;
+					const count = a.chain?.length || a.tasks?.length || 1;
+					const files: string[] = a.session
+						? [a.session]
+						: Array.from({ length: count }, (_, i) => findChildSessionFile(parentFile, part.id, i));
+					const sections = files.map((file, i) => {
+						const name = a.chain?.[i]?.agent ?? a.tasks?.[i]?.agent ?? a.agent ?? "agent";
+						let last = "";
+						try {
+							last = lastSessionOutput(file);
+						} catch {
+							/* no session recorded */
+						}
+						return `### [${name}] ${file}\n\n${last ? truncateModelOutput(last) : "no session recorded"}`;
+					});
+					const text = `Subagent has no recorded result (likely interrupted when the parent session ended). Continue a child with subagent { agent, task, session: <path> }.\n\n${sections.join("\n\n")}`;
+					pending.push({
+						role: "toolResult",
+						toolCallId: part.id,
+						toolName: "subagent",
+						content: [{ type: "text", text }],
+						isError: true,
+						timestamp: Date.now(),
+					});
+					changed = true;
+				}
+			}
+		}
+		flush();
+		return changed ? { messages: out } : undefined;
+	});
+
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
@@ -712,11 +814,12 @@ export default function (pi: ExtensionAPI) {
 			"Delegate tasks to specialized subagents with isolated context.",
 			"Modes: single (agent + task), parallel (tasks array), chain (sequential with {previous} placeholder).",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}).`,
+			"To continue an earlier single child, pass its `session` path (from a `Session:` line).",
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 		].join(" "),
 		parameters: SubagentParams,
 
-		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const agentScope: AgentScope = params.agentScope ?? "user";
 			const dispatchDefaults: DispatchDefaults = {
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
@@ -738,6 +841,49 @@ export default function (pi: ExtensionAPI) {
 					results,
 					isError: forceError || results.some(isFailedResult),
 				});
+
+			const parentFile = ctx.sessionManager.getSessionFile();
+			const sessionFor = (index: number) =>
+				parentFile && toolCallId.trim() ? childSessionFile(parentFile, toolCallId, index) : undefined;
+			const runChild: typeof runSingleAgent = async (dd, ra, agentName, task, step, ...rest) => {
+				const file = rest[rest.length - 1] as string | undefined;
+				if (!file) return runSingleAgent(dd, ra, agentName, task, step, ...rest);
+				if (activeSessions.has(file)) {
+					return createUnstartedResult(agentName, task, step, "failed", `Session already in use: ${file}`);
+				}
+				activeSessions.add(file);
+				try {
+					fs.mkdirSync(path.dirname(file), { recursive: true });
+					return await runSingleAgent(dd, ra, agentName, task, step, ...rest);
+				} finally {
+					activeSessions.delete(file);
+				}
+			};
+			const invalidSession = (text: string) => ({
+				content: [{ type: "text" as const, text }],
+				details: makeDetails("single", true)([]),
+			});
+			let singleSession = sessionFor(0);
+			if (params.session) {
+				if (!hasSingle) return invalidSession("`session` is only valid in single mode (agent + task).");
+				let resolved: string | undefined;
+				try {
+					if (parentFile) {
+						const real = fs.realpathSync(path.resolve(ctx.cwd, params.session));
+						const root = fs.realpathSync(path.dirname(parentFile));
+						// exactly one level: <parent dir>/<child dir>/<file>.jsonl
+						if (real.endsWith(".jsonl") && path.dirname(path.dirname(real)) === root) resolved = real;
+					}
+				} catch {
+					/* missing file */
+				}
+				if (!resolved) {
+					return invalidSession(
+						`Invalid session: must be an existing .jsonl file in a child session dir next to ${parentFile ?? "(no parent session)"}`,
+					);
+				}
+				singleSession = resolved;
+			}
 
 			if (modeCount !== 1) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
@@ -818,7 +964,7 @@ export default function (pi: ExtensionAPI) {
 							}
 						: undefined;
 
-					const result = await runSingleAgent(
+					const result = await runChild(
 						dispatchDefaults,
 						resolvedChain[i],
 						step.agent,
@@ -827,6 +973,7 @@ export default function (pi: ExtensionAPI) {
 						signal,
 						chainUpdate,
 						makeDetails("chain"),
+						sessionFor(i),
 					);
 					results.push(result);
 
@@ -837,7 +984,9 @@ export default function (pi: ExtensionAPI) {
 							content: [
 								{
 									type: "text",
-									text: truncateModelOutput(`Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}`),
+									text:
+										truncateModelOutput(`Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}`) +
+										results.map(sessionNote).join(""),
 								},
 							],
 							details: makeDetails("chain")(results),
@@ -849,7 +998,9 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: truncateModelOutput(getFinalOutput(results[results.length - 1].messages) || "(no output)"),
+							text:
+								truncateModelOutput(getFinalOutput(results[results.length - 1].messages) || "(no output)") +
+								results.map(sessionNote).join(""),
 						},
 					],
 					details: makeDetails("chain")(results),
@@ -903,7 +1054,7 @@ export default function (pi: ExtensionAPI) {
 				};
 
 				const results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index) => {
-					const result = await runSingleAgent(
+					const result = await runChild(
 						dispatchDefaults,
 						resolvedTasks[index],
 						t.agent,
@@ -918,6 +1069,7 @@ export default function (pi: ExtensionAPI) {
 							}
 						},
 						makeDetails("parallel"),
+						sessionFor(index),
 					);
 					allResults[index] = result;
 					emitParallelUpdate();
@@ -931,7 +1083,7 @@ export default function (pi: ExtensionAPI) {
 						isFailedResult(r) && r.stopReason && r.stopReason !== "end"
 							? `${r.status} (${r.stopReason})`
 							: r.status;
-					return `### [${r.agent}] ${status}\n\n${output}`;
+					return `### [${r.agent}] ${status}${sessionNote(r)}\n\n${output}`;
 				});
 				return {
 					content: [
@@ -945,7 +1097,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (params.agent && params.task && resolvedSingle) {
-				const result = await runSingleAgent(
+				const result = await runChild(
 					dispatchDefaults,
 					resolvedSingle,
 					params.agent,
@@ -954,6 +1106,7 @@ export default function (pi: ExtensionAPI) {
 					signal,
 					onUpdate,
 					makeDetails("single"),
+					singleSession,
 				);
 				const isError = isFailedResult(result);
 				if (isError) {
@@ -962,7 +1115,7 @@ export default function (pi: ExtensionAPI) {
 						content: [
 							{
 								type: "text",
-								text: truncateModelOutput(`Agent ${result.stopReason || result.status}: ${errorMsg}`),
+								text: truncateModelOutput(`Agent ${result.stopReason || result.status}: ${errorMsg}`) + sessionNote(result),
 							},
 						],
 						details: makeDetails("single")([result]),
@@ -972,7 +1125,7 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: truncateModelOutput(getFinalOutput(result.messages) || "(no output)"),
+							text: truncateModelOutput(getFinalOutput(result.messages) || "(no output)") + sessionNote(result),
 						},
 					],
 					details: makeDetails("single")([result]),

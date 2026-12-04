@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -113,4 +113,123 @@ test("applyEvent tracks activity transitions and last event time", () => {
   const message = { role: "assistant", model: "m", stopReason: "stop", usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { total: 0.5 } } };
   applyEvent(r, { type: "message_end", message }, 70);
   assert.deepEqual([r.usage.turns, r.messages.length, r.lastEventAt], [1, 1, 70]);
+});
+
+test("subagent uses --session when given a session file, else --no-session", async () => {
+  const run = async (file) => {
+    await runSingleAgent(
+      {}, { cwd: "/tmp", agent: { name: "b", source: "user", systemPrompt: "" } },
+      "b", "task", undefined, undefined, undefined, (results) => ({ mode: "single", results }), file,
+    );
+    return args;
+  };
+  const withFile = await run("/tmp/p/x-0.jsonl");
+  assert.equal(withFile[withFile.indexOf("--session") + 1], "/tmp/p/x-0.jsonl");
+  assert.equal(withFile.includes("--no-session"), false);
+  const without = await run(undefined);
+  assert.equal(without.includes("--no-session"), true);
+  assert.equal(without.includes("--session"), false);
+});
+
+async function loadSubagent(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-subagent-")));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  });
+  const loaded = await loadExtensions([new URL("../subagent/index.ts", import.meta.url).pathname], dir, createEventBus(), createExtensionRuntime());
+  assert.deepEqual(loaded.errors, []);
+  const ext = loaded.extensions[0];
+  const parent = join(dir, "sessions", "parent.jsonl");
+  const ctx = { cwd: dir, hasUI: false, sessionManager: { getSessionFile: () => parent }, isProjectTrusted: () => true };
+  return { dir, parent, ctx, ext, childDir: join(dir, "sessions", "parent") };
+}
+
+test("context hook gives orphaned subagent calls a result with child session path and last output", async (t) => {
+  const { ctx, ext, childDir } = await loadSubagent(t);
+  mkdirSync(childDir, { recursive: true });
+  const child = join(childDir, "call_1-0.jsonl");
+  writeFileSync(child, [
+    { type: "session", id: "s" },
+    { type: "message", message: { role: "assistant", content: [{ type: "text", text: "partial findings" }] } },
+  ].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const [hook] = ext.handlers.get("context");
+  const call = (id) => ({ role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: { agent: "a", task: "t" } }] });
+  const messages = [{ role: "user", content: "hi" }, call("call/1"), call("done"), { role: "toolResult", toolCallId: "done", toolName: "subagent", content: [], isError: false }];
+  const res = await hook({ messages }, ctx);
+  const inserted = res.messages.filter((m) => m.role === "toolResult");
+  assert.deepEqual(inserted.map((m) => m.toolCallId), ["call/1", "done"]);
+  assert.equal(res.messages[1], messages[1]);
+  assert.equal(res.messages[2], inserted[0]);
+  assert.equal(inserted[0].isError, true);
+  assert.match(inserted[0].content[0].text, /no recorded result/);
+  assert.match(inserted[0].content[0].text, /call_1-0\.jsonl/);
+  assert.match(inserted[0].content[0].text, /partial findings/);
+  assert.equal(await hook({ messages: messages.filter((m) => m !== messages[1]) }, ctx), undefined);
+});
+
+test("subagent session param must be an existing .jsonl inside the parent's child dir", async (t) => {
+  const { dir, ctx, ext, childDir } = await loadSubagent(t);
+  const tool = ext.tools.get("subagent").definition;
+  const outside = join(dir, "outside.jsonl");
+  writeFileSync(outside, "");
+  const bad = await tool.execute("c", { agent: "a", task: "t", session: outside }, undefined, undefined, ctx);
+  assert.match(bad.content[0].text, /Invalid session/);
+  assert.equal(bad.details.isError, true);
+  mkdirSync(childDir, { recursive: true });
+  const inside = join(childDir, "x-0.jsonl");
+  writeFileSync(inside, "");
+  const multi = await tool.execute("c", { tasks: [{ agent: "a", task: "t" }], session: inside }, undefined, undefined, ctx);
+  assert.match(multi.content[0].text, /only valid in single mode/);
+  // valid path passes validation and reaches the agent lookup (unknown agent => no spawn, not an Invalid session error)
+  const ok = await tool.execute("c", { agent: "nope", task: "t", session: inside }, undefined, undefined, ctx);
+  assert.match(ok.content[0].text, /Unknown agent/);
+  assert.doesNotMatch(ok.content[0].text, /Invalid session/);
+});
+
+const msg = (m) => JSON.stringify({ type: "message", message: m }) + "\n";
+const asst = (text) => ({ role: "assistant", content: [{ type: "text", text }] });
+
+test("context hook maps chain/tasks indices to files, finds forked siblings, skips aborted/error and blank ids", async (t) => {
+  const { dir, ext, ctx, childDir } = await loadSubagent(t);
+  const [hook] = ext.handlers.get("context");
+  mkdirSync(childDir, { recursive: true });
+  writeFileSync(join(childDir, "c1-0.jsonl"), msg(asst("zero")));
+  writeFileSync(join(childDir, "c1-1.jsonl"), msg(asst("one")));
+  const sibling = join(dir, "sessions", "old-parent");
+  mkdirSync(sibling);
+  writeFileSync(join(sibling, "c2-0.jsonl"), msg(asst("from sibling")));
+  const call = (id, args, extra = {}) => ({ role: "assistant", content: [{ type: "toolCall", id, name: "subagent", arguments: args }], ...extra });
+  const texts = async (messages) => (await hook({ messages }, ctx))?.messages.filter((m) => m.role === "toolResult").map((m) => m.content[0].text) ?? [];
+  const [chain] = await texts([call("c1", { chain: [{ agent: "a", task: "t" }, { agent: "b", task: "t" }] })]);
+  assert.match(chain, /c1-0\.jsonl\n\nzero[\s\S]*c1-1\.jsonl\n\none/);
+  const [tasks] = await texts([call("c1", { tasks: [{ agent: "a", task: "t" }, { agent: "b", task: "t" }] })]);
+  assert.match(tasks, /\[a\].*c1-0[\s\S]*\[b\].*c1-1/);
+  const [forked] = await texts([call("c2", { agent: "a", task: "t" })]);
+  assert.match(forked, /old-parent[\s/]*c2-0\.jsonl\n\nfrom sibling/);
+  for (const stopReason of ["aborted", "error"]) assert.deepEqual(await texts([call("c1", { agent: "a", task: "t" }, { stopReason })]), []);
+  assert.deepEqual(await texts([call("", { agent: "a", task: "t" })]), []);
+});
+
+test("subagent session param rejects paths outside the parent's session dirs; accepts sibling child dirs", async (t) => {
+  const { dir, ctx, ext, childDir } = await loadSubagent(t);
+  const tool = ext.tools.get("subagent").definition;
+  mkdirSync(childDir, { recursive: true });
+  const outside = join(dir, "outside.jsonl");
+  writeFileSync(outside, "");
+  symlinkSync(outside, join(childDir, "link-0.jsonl"));
+  const nested = join(childDir, "deep");
+  mkdirSync(nested);
+  writeFileSync(join(nested, "n.jsonl"), "");
+  const run = (session) => tool.execute("c", { agent: "nope", task: "t", session }, undefined, undefined, ctx);
+  for (const session of [outside, join(childDir, "..", "..", "outside.jsonl"), join(childDir, "link-0.jsonl"), join(childDir, "missing.jsonl"), join(nested, "n.jsonl")]) {
+    assert.match((await run(session)).content[0].text, /Invalid session/, session);
+  }
+  const sib = join(dir, "sessions", "other");
+  mkdirSync(sib);
+  writeFileSync(join(sib, "x-0.jsonl"), "");
+  assert.match((await run(join(sib, "x-0.jsonl"))).content[0].text, /Unknown agent/);
 });
