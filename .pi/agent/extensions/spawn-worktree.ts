@@ -80,8 +80,8 @@ export default function (pi: ExtensionAPI) {
       if (process.env.HERDR_ENV !== "1") throw new Error("spawn_worktree requires running inside herdr");
       const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: undefined });
 
-      const { herdr, resolveWorkspace, profileFor, runCmd } = await import(HUB);
-      const workspaces: Workspace[] = (await herdr(["workspace", "list"], signal)).result.workspaces;
+      const { workspaceList, resolveWorkspace, profileFor, runCmd } = await import(HUB);
+      const workspaces: Workspace[] = await workspaceList(signal);
       const source = resolveWorkspace(workspaces, workspace);
       const agent = requested ?? await profileFor(workspaces.find((w) => w.workspace_id === source)?.worktree?.repo_root, signal);
       if (!agent) throw new Error(`No known account for workspace "${workspace}"; ask the user which agent to use and pass \`agent\`.`);

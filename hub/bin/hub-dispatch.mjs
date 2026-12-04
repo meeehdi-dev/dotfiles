@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { copyFile, mkdir, readFile, access, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 
@@ -63,6 +63,24 @@ async function herdrText(args, signal) {
 export async function herdr(args, signal) {
   const stdout = await herdrText(args, signal);
   return /^\s*[{[]/.test(stdout) ? JSON.parse(stdout) : {};
+}
+
+// herdr's `workspace list` often omits `worktree` for primary workspaces; derive it from a pane's cwd.
+export async function workspaceList(signal) {
+  const workspaces = (await herdr(["workspace", "list"], signal)).result.workspaces;
+  if (workspaces.every((w) => w.worktree)) return workspaces;
+  const panes = (await herdr(["pane", "list"], signal)).result?.panes ?? [];
+  for (const w of workspaces.filter((w) => !w.worktree)) {
+    const mine = panes.filter((p) => p.workspace_id === w.workspace_id);
+    const cwd = (mine.find((p) => p.tab_id === w.active_tab_id) ?? mine[0])?.cwd;
+    if (!cwd) continue;
+    // shortcut: pane cwd may have drifted; herdr's block wins when present
+    const out = await exec("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { signal }).then((r) => r.stdout.trim().split("\n"), () => undefined);
+    const [gitDir, commonDir] = out ?? [];
+    const repo_root = commonDir ? dirname(commonDir) : cwd;
+    w.worktree = { repo_root, repo_name: basename(repo_root), is_linked_worktree: !!commonDir && gitDir !== commonDir };
+  }
+  return workspaces;
 }
 
 // Default account for a repo from ~/.local/bin/agent-profile (the single folder→account mapping); empty means ask.
@@ -180,7 +198,7 @@ export async function runCmd({ repo, worktree, base, reuse, label, kickoff, agen
     workspaceLabel = (await herdr(["workspace", "list"], signal)).result.workspaces.find((w) => w.workspace_id === workspaceId)?.label;
   } else {
     if (!repo) throw new Error("run needs --repo or --reuse");
-    const workspaces = (await herdr(["workspace", "list"], signal)).result.workspaces;
+    const workspaces = await workspaceList(signal);
     const source = resolveWorkspace(workspaces, repo);
     const sourceWs = workspaces.find((w) => w.workspace_id === source);
     const repoRoot = sourceWs.worktree?.repo_root;

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // Fake herdr: logs argv as JSON lines and answers from FAKE_STATE (a JSON file keyed by "cmd sub").
 const dir = mkdtempSync(join(tmpdir(), "hub-dispatch-"));
@@ -251,6 +251,29 @@ test("ask refuses non-idle agents and prompts idle ones with --wait", async () =
   await assert.rejects(mod.askCmd({ pane: "p6", question: "q" }), /working/);
   assert.equal(await mod.askCmd({ pane: "p5", question: "what?" }), "reply text");
   assert.deepEqual(calls().find((x) => x[1] === "prompt").slice(0, 4), ["agent", "prompt", "p5", "what?"]);
+});
+
+test("workspace without worktree block resolves by repo name via pane cwd", async () => {
+  const d = repo({ "sub/f": "x" });
+  const name = basename(d);
+  set({ ...base,
+    "workspace list": { result: { workspaces: [{ workspace_id: "w1", label: "lbl", active_tab_id: "t1" }] } },
+    "pane list": { result: { panes: [{ pane_id: "p1", workspace_id: "w1", tab_id: "t1", cwd: join(d, "sub") }] } } });
+  try {
+    const r = await asHome(() => mod.runCmd({ repo: name, label: "L", kickoff: "k" }));
+    assert.equal(realpathSync(calls().find((x) => x[1] === "create")[5]), realpathSync(d));
+    assert.equal(r.repoName, name);
+  } finally { rmSync(d, { recursive: true }); }
+});
+
+test("workspace without worktree block falls back to cwd outside git", async () => {
+  const d = mkdtempSync(join(tmpdir(), "hub-nogit-"));
+  set({ "workspace list": { result: { workspaces: [{ workspace_id: "w1", label: "lbl" }] } },
+    "pane list": { result: { panes: [{ pane_id: "p1", workspace_id: "w1", tab_id: "t1", cwd: d }] } } });
+  try {
+    const [w] = await mod.workspaceList();
+    assert.deepEqual(w.worktree, { repo_root: d, repo_name: basename(d), is_linked_worktree: false });
+  } finally { rmSync(d, { recursive: true }); }
 });
 
 test("cleanup", () => rmSync(dir, { recursive: true }));
