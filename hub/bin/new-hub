@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Scaffold or verify a hub folder (answers questions, dispatches to agents in other repos).
+# Claude hubs get a COPY of protocol.md (hub-protocol.md, imported by CLAUDE.md); pi hubs get a symlink.
+# Usage: new-hub <dir> | --check | --sync
+# Env overrides (tests): HUB_HOME (hub/ dir), AGENT_PROFILE (profile command), PI_TRUST (trust.json)
+set -uo pipefail
+
+here=$(cd -P "$(dirname "$(readlink "${BASH_SOURCE[0]}" || echo "${BASH_SOURCE[0]}")")" && pwd -P)
+hub=${HUB_HOME:-$(dirname "$here")}
+profile_cmd=${AGENT_PROFILE:-agent-profile}
+trust=${PI_TRUST:-$HOME/.pi/agent/trust.json}
+proto=$hub/protocol.md
+list=$hub/hubs
+imp='@hub-protocol.md'
+
+profile() { "$profile_cmd" "$1"; }
+
+check() {
+  local bad=0 d p why
+  [ -f "$list" ] || { echo "new-hub: hubs file missing: $list" >&2; return 1; }
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    p=$(profile "$d"); why=
+    case $p in
+      claude-*)
+        cmp -s "$proto" "$d/hub-protocol.md" || why="hub-protocol.md differs or missing"
+        [ "$(head -n1 "$d/CLAUDE.md" 2>/dev/null)" = "$imp" ] || why="$why; CLAUDE.md first line is not $imp"
+        grep -qs '^Scope:' "$d/CLAUDE.md" || why="$why; no Scope: line in CLAUDE.md" ;;
+      pi)
+        [ -L "$d/.pi/APPEND_SYSTEM.md" ] && [ "$d/.pi/APPEND_SYSTEM.md" -ef "$proto" ] || why="APPEND_SYSTEM.md is not a symlink to protocol.md"
+        grep -qs '^Scope:' "$d/AGENTS.md" || why="$why; no Scope: line in AGENTS.md" ;;
+      *) why="unknown profile" ;;
+    esac
+    if [ -n "$why" ]; then echo "FAIL $d: ${why#; }"; bad=1; else echo "ok $d"; fi
+  done <"$list"
+  return $bad
+}
+
+case ${1:-} in
+  --check) check; exit ;;
+  --sync)
+    while IFS= read -r d; do
+      case $(profile "$d") in claude-*) cp "$proto" "$d/hub-protocol.md" || exit 1 ;; esac
+    done <"$list"
+    check; exit ;;
+  ""|-*) echo "usage: new-hub <dir> | --check | --sync" >&2; exit 2 ;;
+esac
+
+dir=$(cd "$1" 2>/dev/null && pwd -P) || { echo "new-hub: no such directory: $1" >&2; exit 1; }
+p=$(profile "$dir")
+[ -n "$p" ] || { echo "new-hub: agent-profile knows no account for $dir; add its path to agent-profile first" >&2; exit 1; }
+
+case $p in
+  claude-*)
+    cp "$proto" "$dir/hub-protocol.md" && echo "wrote $dir/hub-protocol.md"
+    if [ ! -e "$dir/CLAUDE.md" ]; then
+      { echo "$imp"; echo; cat "$hub/domain.tmpl.md"; } >"$dir/CLAUDE.md" && echo "created $dir/CLAUDE.md"
+    elif [ "$(head -n1 "$dir/CLAUDE.md")" != "$imp" ]; then
+      { echo "$imp"; echo; cat "$dir/CLAUDE.md"; } >"$dir/CLAUDE.md.tmp" && mv "$dir/CLAUDE.md.tmp" "$dir/CLAUDE.md" && echo "prepended $imp to $dir/CLAUDE.md"
+    fi ;;
+  pi)
+    mkdir -p "$dir/.pi" || exit 1
+    l=$dir/.pi/APPEND_SYSTEM.md
+    if [ -e "$l" ] || [ -L "$l" ]; then
+      [ "$l" -ef "$proto" ] || { echo "new-hub: $l exists and is not the protocol; not overwriting" >&2; exit 1; }
+    else ln -s "$proto" "$l" && echo "linked $l"; fi
+    [ -e "$dir/AGENTS.md" ] || { cp "$hub/domain.tmpl.md" "$dir/AGENTS.md" && echo "created $dir/AGENTS.md"; }
+    grep -qsF "\"$dir\": true" "$trust" || echo "WARN: $dir is not in $trust; trust the folder in pi or the hub protocol will not load" ;;
+  *) echo "new-hub: unsupported profile $p" >&2; exit 1 ;;
+esac
+grep -qxF "$dir" "$list" 2>/dev/null || { echo "$dir" >>"$list" && echo "added $dir to hubs"; }
+echo "Next: fill the domain section (Scope, clones, Jira key, conventions) in the hub's instruction file."

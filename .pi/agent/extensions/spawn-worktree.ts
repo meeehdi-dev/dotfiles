@@ -1,55 +1,18 @@
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, access, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
-import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-const exec = promisify(execFile);
 // Must match [worktrees] directory in ~/.config/herdr/config.toml.
 const WORKTREES_DIR = join(homedir(), ".herdr", "worktrees");
-const DEFAULT_INCLUDES = ["**/.env", "**/.env.*"];
+// Absolute path: this file is symlinked into ~/.pi/agent/extensions, so a relative import would resolve from there.
+const HUB = pathToFileURL(join(homedir(), "code/dotfiles/hub/bin/hub-dispatch.mjs")).href;
 
-// Each value must match the profile launcher in .config/fish/config.fish (checked by a test).
-export const CLAUDE_ACCOUNTS: Record<string, string> = {
-  "claude-personal": 'env CLAUDE_CONFIG_DIR="$HOME/.claude" claude $argv',
-  "claude-vo2": 'env CLAUDE_CONFIG_DIR="$HOME/.claude-vo2" claude $argv',
-  "claude-lvmh": 'env CLAUDE_CONFIG_DIR="$HOME/.claude-lvmh" PATH="$HOME/.claude/maison:$PATH" maison $argv',
-};
-
-// Pre-accepts Claude Code's trust dialog for the worktree (nested repos no longer inherit a parent's trust).
-// shortcut: Claude rewrites this file on exit, so a session closing during this read-modify-write may drop it; then the dialog just shows once.
-export async function trustClaudeProject(configDir: string, path: string): Promise<void> {
-  const file = join(configDir, ".claude.json");
-  const config = JSON.parse(await readFile(file, "utf8"));
-  config.projects ??= {};
-  config.projects[path] = { ...config.projects[path], hasTrustDialogAccepted: true };
-  const tmp = `${file}.spawn-${process.pid}`;
-  await writeFile(tmp, JSON.stringify(config, null, 2), { mode: 0o600 });
-  await rename(tmp, file);
-}
-
-export function agentName(branch: string): string {
-  const slug = (branch.split("/").pop() ?? branch).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
-  return (/^[a-z]/.test(slug) ? slug : `w-${slug}`).slice(0, 32).replace(/-+$/, "");
-}
-
-// Copies gitignored, untracked files (env files by default, or .worktreeinclude globs) from the main checkout.
-export async function copyIncludes(repoRoot: string, worktree: string, signal?: AbortSignal): Promise<string[]> {
-  const include = await readFile(join(repoRoot, ".worktreeinclude"), "utf8").catch(() => "");
-  const patterns = include.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  const { stdout } = await exec("git", ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
-    ...(patterns.length ? patterns : DEFAULT_INCLUDES).map((p) => `:(glob)${p}`)], { cwd: repoRoot, signal, maxBuffer: 64 << 20 });
-  const files = stdout.split("\0").filter((f) => f && !f.endsWith("/") && !f.split("/").includes("node_modules"));
-  for (const file of files) {
-    await mkdir(dirname(join(worktree, file)), { recursive: true });
-    await copyFile(join(repoRoot, file), join(worktree, file));
-  }
-  return files;
-}
+type Workspace = { workspace_id: string; label: string; worktree?: { repo_name: string; repo_root: string; is_linked_worktree: boolean } };
 
 // The fork is taken mid-tool-call; providers reject a trailing tool call without a result, so close it out.
 export async function forkableCopy(session: string, note: string): Promise<string> {
@@ -77,40 +40,6 @@ export async function forkableCopy(session: string, note: string): Promise<strin
   const copy = join(await mkdtemp(join(tmpdir(), "spawn-worktree-")), "session.jsonl");
   await writeFile(copy, [text, ...extra].join("\n") + "\n", { mode: 0o600 });
   return copy;
-}
-
-async function herdr(args: string[], signal?: AbortSignal) {
-  try {
-    const { stdout } = await exec("herdr", args, { signal, maxBuffer: 16 << 20 });
-    // `pane run` may print plain text; only parse JSON-looking output (bad JSON still throws).
-    return /^\s*[{[]/.test(stdout) ? JSON.parse(stdout) : {};
-  } catch (error) {
-    const err = error as { stderr?: string; message: string };
-    throw new Error(`herdr ${args.slice(0, 2).join(" ")} failed: ${err.stderr?.trim() || err.message}`);
-  }
-}
-
-type Workspace = { workspace_id: string; label: string; worktree?: { repo_name: string; repo_root: string; is_linked_worktree: boolean } };
-type Agent = "pi" | "claude-personal" | "claude-vo2" | "claude-lvmh";
-
-// Default account for a repo from ~/.local/bin/agent-profile (the single folder→account mapping); empty means ask.
-export async function profileFor(repoRoot: string | undefined, signal?: AbortSignal): Promise<Agent | undefined> {
-  if (!repoRoot) return undefined;
-  const { stdout } = await exec(join(homedir(), ".local", "bin", "agent-profile"), [repoRoot], { signal }).catch(() => ({ stdout: "" }));
-  const profile = stdout.trim();
-  return ["pi", "claude-vo2", "claude-lvmh"].includes(profile) ? (profile as Agent) : undefined;
-}
-
-// Resolves a workspace ID, label or repo name to a primary (non-linked) workspace ID.
-export function resolveWorkspace(workspaces: Workspace[], query: string): string {
-  const primary = workspaces.filter((w) => !w.worktree?.is_linked_worktree);
-  const q = query.toLowerCase();
-  const byId = primary.find((w) => w.workspace_id === query);
-  if (byId) return byId.workspace_id;
-  const matches = primary.filter((w) => w.label.toLowerCase() === q || w.worktree?.repo_name.toLowerCase() === q);
-  if (matches.length === 1) return matches[0].workspace_id;
-  const list = (ws: Workspace[]) => ws.map((w) => `${w.label} (${w.workspace_id})`).join(", ");
-  throw new Error(matches.length ? `"${query}" is ambiguous: ${list(matches)}` : `No primary workspace "${query}". Available: ${list(primary)}`);
 }
 
 export default function (pi: ExtensionAPI) {
@@ -151,63 +80,29 @@ export default function (pi: ExtensionAPI) {
       if (process.env.HERDR_ENV !== "1") throw new Error("spawn_worktree requires running inside herdr");
       const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: undefined });
 
+      const { herdr, resolveWorkspace, profileFor, runCmd } = await import(HUB);
       const workspaces: Workspace[] = (await herdr(["workspace", "list"], signal)).result.workspaces;
       const source = resolveWorkspace(workspaces, workspace);
       const agent = requested ?? await profileFor(workspaces.find((w) => w.workspace_id === source)?.worktree?.repo_root, signal);
       if (!agent) throw new Error(`No known account for workspace "${workspace}"; ask the user which agent to use and pass \`agent\`.`);
       const session = ctx.sessionManager.getSessionFile();
       if (agent === "pi" && !session) throw new Error("spawn_worktree requires a persisted session to fork");
-      progress(`Creating worktree ${branch}…`);
-      const created = (await herdr(["worktree", "create", "--workspace", source, "--branch", branch,
-        ...(label ? ["--label", label] : []), "--no-focus"], signal)).result;
-      const { checkout_path: path, repo_root: repoRoot, repo_name: repo } = created.workspace.worktree as { checkout_path: string; repo_root: string; repo_name: string };
       const title = label || branch;
-      if (!pi.getSessionName()) pi.setSessionName(`${repo}: ${title}`);
-      const pane: string = created.root_pane.pane_id;
-      const notes: string[] = [];
-
-      progress("Copying env files…");
+      const fork = agent === "pi"
+        ? await forkableCopy(session!, `Worktree ready on branch ${branch}. You are now the agent running in this worktree (your cwd); continue from the next message.`)
+        : undefined;
+      let run;
       try {
-        const files = await copyIncludes(repoRoot, path, signal);
-        notes.push(`Copied: ${files.join(", ") || "nothing"}`);
-      } catch (error) {
-        notes.push(`Env copy failed: ${(error as Error).message}`);
+        run = await runCmd({ repo: source, worktree: branch, label: title, kickoff, agent, focus: true, progress,
+          piArgs: fork ? ["--fork", fork] : [] }, signal);
+      } finally {
+        if (fork) await rm(dirname(fork), { recursive: true, force: true }); // pi copied it into its own session store
       }
-
-      if (await access(join(path, "pnpm-lock.yaml")).then(() => true, () => false)) {
-        progress("pnpm install…");
-        try {
-          await exec("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], { cwd: path, signal, timeout: 600_000, maxBuffer: 64 << 20 });
-          notes.push("pnpm install: ok");
-        } catch (error) {
-          const err = error as { stderr?: string; message: string };
-          notes.push(`pnpm install failed (agent told): ${(err.stderr || err.message).trim().split("\n").slice(-5).join(" | ")}`);
-          kickoff += "\n\nNote: `pnpm install --frozen-lockfile --prefer-offline` failed during worktree setup; fix dependencies first.";
-        }
-      }
-
-      progress(`Starting ${agent}…`);
-      const name = agentName(branch);
-      if (agent === "pi") {
-        const fork = await forkableCopy(session!, `Worktree ready at ${path} on branch ${branch}. You are now the agent running in this worktree; continue from the next message.`);
-        try {
-          await herdr(["agent", "start", name, "--kind", "pi", "--pane", pane, "--timeout", "60000", "--", "--fork", fork, "--name", title], signal);
-        } finally {
-          await rm(dirname(fork), { recursive: true, force: true }); // pi copied it into its own session store
-        }
-      } else {
-        const configDir = CLAUDE_ACCOUNTS[agent].match(/CLAUDE_CONFIG_DIR="\$HOME\/([^"]+)"/)![1];
-        await trustClaudeProject(join(homedir(), configDir), path).catch((error) => notes.push(`Trust pre-accept failed: ${(error as Error).message}`));
-        // herdr types `claude` into the fish shell, where `claude` is an fzf picker function; shadow it with the chosen account (leading space keeps it out of history).
-        await herdr(["pane", "run", pane, ` function claude; ${CLAUDE_ACCOUNTS[agent]}; end`], signal);
-        await herdr(["agent", "start", name, "--kind", "claude", "--pane", pane, "--timeout", "60000", "--", "--name", title], signal);
-      }
-      await herdr(["agent", "prompt", name, kickoff], signal);
-      await herdr(["workspace", "focus", created.workspace.workspace_id], signal);
+      if (!pi.getSessionName()) pi.setSessionName(`${run.repoName}: ${title}`);
       resetHub = true;
 
       return {
-        content: [{ type: "text", text: `Spawned ${agent} agent "${name}" in workspace ${created.workspace.workspace_id} (pane ${pane}) at ${path}.\n${notes.join("\n")}` }],
+        content: [{ type: "text", text: `Spawned ${agent} agent in workspace ${run.workspaceId} (pane ${run.pane}) at ${run.path}.\n${run.notes.join("\n")}` }],
         details: undefined,
       };
     },
