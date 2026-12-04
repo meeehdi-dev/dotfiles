@@ -14,7 +14,8 @@
         "!skills/ponytail-help/**"
       ]
     },
-    "https://github.com/earendil-works/pi-claude-code"
+    "https://github.com/earendil-works/pi-claude-code",
+    "npm:@shopify/ai-toolkit"
   ],
   "skills": [
     "-~/.agents/skills/plannotator/SKILL.md",
