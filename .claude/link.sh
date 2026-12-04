@@ -7,6 +7,8 @@
 #   removing only the exact obsolete phase-hook registrations. Other keys are kept; writes only on change.
 #   A key the user set differently, or invalid JSON, skips that whole config dir.
 # - Deep-merges settings.base.json (shared settings) into settings.json; a key the dir already has wins.
+# - Per-account layer: settings.<acct>.json (acct = lvmh, vo2; none for ~/.claude) is deep-merged over the base first.
+#   enabledPlugins does not download: on a fresh machine run `CLAUDE_CONFIG_DIR=~/.claude-vo2 claude plugin install shopify-ai-toolkit@claude-plugins-official`.
 # - Hides the ponytail band above the prompt: writes .ponytail-band=off when missing
 #   (an existing value is kept; `/ponytail band` toggles it).
 # Usage: link.sh [config dirs…]   (default: ~/.claude ~/.claude-lvmh ~/.claude-vo2)
@@ -84,7 +86,6 @@ hook='{"matcher":"Skill|Agent","hooks":[{"type":"command","command":"bash ~/.cla
 prompt_hook='{"hooks":[{"type":"command","command":"bash ~/.claude/workflow/phase-hook.sh"}]}'
 statusline='{"type":"command","command":"bash ~/.claude/workflow/statusline.sh"}'
 creds_hook='{"matcher":"Bash","hooks":[{"type":"command","command":"~/.local/bin/git-creds-check --hook"}]}'
-base=$(cat "$src/settings.base.json") || exit 1
 market='{"source":{"source":"github","repo":"DietrichGebert/ponytail"}}'
 # Prints {conflicts, settings}. A conflict is a workflow key already set to something else.
 merge='
@@ -106,6 +107,12 @@ merge='
 
 for cfg in "$@"; do
   [ -d "$cfg" ] || { echo "skip $cfg: not a directory"; status=1; continue; }
+
+  acct=${cfg##*/}; acct=${acct#.claude}; acct=${acct#-}
+  base=$(cat "$src/settings.base.json") || exit 1
+  if [ -n "$acct" ] && [ -e "$src/settings.$acct.json" ]; then
+    base=$(jq -s '.[0] * .[1]' "$src/settings.base.json" "$src/settings.$acct.json") || { echo "skip $cfg: bad settings.$acct.json"; status=1; continue; }
+  fi
 
   # Settings first: a conflict or bad file skips the whole dir.
   file="$cfg/settings.json"
