@@ -15,8 +15,8 @@ The herdr tab label records what an agent does: ticket code plus a few words (`T
 - Agents stay open; the user closes them. Never remove worktrees unless asked.
 
 ## Dispatch
-- `hub-dispatch run (--repo <ws|repo> [--worktree <branch> [--base <ref>]] | --reuse <pane>) --label <label> -- <kickoff>`: start or reuse an agent and send the kickoff. `--base` fetches origin first.
-- Code changes only in a worktree (`--worktree <branch> --base <default branch>`), never in the primary clone. Reuse the existing worktree for the same ticket (`herdr worktree list`, `agents` output) instead of creating one.
+- `hub-dispatch run (--repo <ws|repo|worktree ws> [--worktree <branch> [--base <ref>]] | --reuse <pane>) --label <label> -- <kickoff>`: start or reuse an agent and send the kickoff. `--base` fetches origin first.
+- Code changes only in a worktree (`--worktree <branch> --base <default branch>`), never in the primary clone. Reuse the existing worktree for the same ticket (`herdr worktree list`, `agents` output) instead of creating one: idle agent in it → `--reuse <pane>`, otherwise `--repo <worktree workspace label>` (new tab there).
 - `run` returns at once and prints `workspace: <label>  tab: <tab label>  pane: <id>  tabs: <n>`. Never poll or wait.
 - After every dispatch, tell the user the workspace (worktree) to monitor, plus the tab name if `tabs` is above 1.
 - `hub-dispatch collect <pane> [--lines N]`: last N lines of the agent's terminal.

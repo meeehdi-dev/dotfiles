@@ -75,6 +75,20 @@ test("resolveWorkspace matches id, label or repo name and rejects linked/ambiguo
   assert.throws(() => mod.resolveWorkspace(list, "nope"), /No primary workspace/);
 });
 
+test("resolveWorkspace linked is opt-in by label or id; primary wins", () => {
+  const list = [ws("w1", "spk", "/r/spk"), ws("w2", "spk-feat", "/r/spk", true), ws("w3", "spk", "/r/o", true)];
+  assert.throws(() => mod.resolveWorkspace(list, "spk-feat"), /is a worktree workspace/);
+  assert.throws(() => mod.resolveWorkspace(list, "zzz"), /No primary workspace/);
+  assert.equal(mod.resolveWorkspace(list, "SPK-feat", { linked: true }), "w2");
+  assert.equal(mod.resolveWorkspace(list, "w2", { linked: true }), "w2");
+  assert.equal(mod.resolveWorkspace(list, "spk", { linked: true }), "w1");
+  assert.throws(() => mod.resolveWorkspace(list, "nope", { linked: true }), /No workspace/);
+  const amb = [ws("w1", "a", "/r/a"), ws("w2", "a", "/r/b"), ws("w3", "a", "/r/c", true)];
+  assert.throws(() => mod.resolveWorkspace(amb, "a", { linked: true }), /ambiguous/);
+  const lamb = [ws("w2", "x", "/r/a", true), ws("w3", "X", "/r/b", true)];
+  assert.throws(() => mod.resolveWorkspace(lamb, "x", { linked: true }), /ambiguous/);
+});
+
 test("Claude launchers match the fish profile launchers", () => {
   const fish = readFileSync(join(process.env.HOME, "code/dotfiles/.config/fish/config.fish"), "utf8");
   for (const cmd of Object.values(mod.CLAUDE_ACCOUNTS)) assert.ok(fish.includes(cmd.replace(/ \$argv$/, "")), cmd);
@@ -240,6 +254,18 @@ test("run --worktree --base fetches origin first and passes --base; fetch failur
   assert.ok(r.notes.some((n) => /git fetch origin failed/.test(n)));
 });
 
+test("run --repo <linked worktree workspace> opens a tab in its checkout, no worktree create", async () => {
+  const linked = ws("w2", "rearview-feat", "/Users/mehdi/code/rearview", true);
+  linked.worktree.checkout_path = "/wt/feat";
+  set({ ...base, "workspace list": { result: { workspaces: [ws("w1", "rearview", "/Users/mehdi/code/rearview"), linked] } } });
+  const r = await asHome(() => mod.runCmd({ repo: "rearview-feat", label: "L", kickoff: "k" }));
+  assert.deepEqual(calls().find((x) => x[1] === "create"), ["tab", "create", "--workspace", "w2", "--cwd", "/wt/feat", "--label", "L", "--no-focus"]);
+  assert.ok(!verbs().includes("worktree create"));
+  assert.ok(verbs().includes("agent start") && verbs().includes("agent prompt"));
+  assert.equal(r.path, "/wt/feat");
+  await assert.rejects(mod.runCmd({ repo: "rearview-feat", worktree: "b", label: "L", kickoff: "k" }), /worktree workspace; --worktree needs a primary/);
+});
+
 test("run rejects --reuse with --repo/--worktree, and --base without --worktree", async () => {
   set(base);
   await assert.rejects(mod.runCmd({ reuse: "p5", repo: "rearview", label: "L", kickoff: "k" }), /--reuse cannot/);
@@ -266,13 +292,29 @@ test("workspace without worktree block resolves by repo name via pane cwd", asyn
   } finally { rmSync(d, { recursive: true }); }
 });
 
+test("workspace without worktree block detects a linked worktree", async () => {
+  const d = repo({ "a": "1" });
+  const wt = join(d, "..", basename(d) + "-wt");
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"], { cwd: d });
+  execFileSync("git", ["worktree", "add", "-q", wt, "-b", "b"], { cwd: d });
+  mkdirSync(join(wt, "sub"));
+  set({ "workspace list": { result: { workspaces: [{ workspace_id: "w1", label: "lbl", active_tab_id: "t1" }] } },
+    "pane list": { result: { panes: [{ pane_id: "p1", workspace_id: "w1", tab_id: "t1", cwd: join(wt, "sub") }] } } });
+  try {
+    const [w] = await mod.workspaceList();
+    assert.equal(w.worktree.is_linked_worktree, true);
+    assert.equal(realpathSync(w.worktree.checkout_path), realpathSync(wt));
+    assert.equal(realpathSync(w.worktree.repo_root), realpathSync(d));
+  } finally { rmSync(d, { recursive: true }); rmSync(wt, { recursive: true }); }
+});
+
 test("workspace without worktree block falls back to cwd outside git", async () => {
   const d = mkdtempSync(join(tmpdir(), "hub-nogit-"));
   set({ "workspace list": { result: { workspaces: [{ workspace_id: "w1", label: "lbl" }] } },
     "pane list": { result: { panes: [{ pane_id: "p1", workspace_id: "w1", tab_id: "t1", cwd: d }] } } });
   try {
     const [w] = await mod.workspaceList();
-    assert.deepEqual(w.worktree, { repo_root: d, repo_name: basename(d), is_linked_worktree: false });
+    assert.deepEqual(w.worktree, { repo_root: d, repo_name: basename(d), is_linked_worktree: false, checkout_path: d });
   } finally { rmSync(d, { recursive: true }); }
 });
 

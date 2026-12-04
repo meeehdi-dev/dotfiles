@@ -75,10 +75,10 @@ export async function workspaceList(signal) {
     const cwd = (mine.find((p) => p.tab_id === w.active_tab_id) ?? mine[0])?.cwd;
     if (!cwd) continue;
     // shortcut: pane cwd may have drifted; herdr's block wins when present
-    const out = await exec("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { signal }).then((r) => r.stdout.trim().split("\n"), () => undefined);
-    const [gitDir, commonDir] = out ?? [];
+    const out = await exec("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"], { signal }).then((r) => r.stdout.trim().split("\n"), () => undefined);
+    const [gitDir, commonDir, toplevel] = out ?? [];
     const repo_root = commonDir ? dirname(commonDir) : cwd;
-    w.worktree = { repo_root, repo_name: basename(repo_root), is_linked_worktree: !!commonDir && gitDir !== commonDir };
+    w.worktree = { repo_root, repo_name: basename(repo_root), is_linked_worktree: !!commonDir && gitDir !== commonDir, checkout_path: toplevel ?? cwd };
   }
   return workspaces;
 }
@@ -92,7 +92,8 @@ export async function profileFor(repoRoot, signal) {
 }
 
 // Resolves a workspace ID, label or repo name to a primary (non-linked) workspace ID.
-export function resolveWorkspace(workspaces, query) {
+// With linked, a linked worktree workspace is also matched by ID or label (primary matches win).
+export function resolveWorkspace(workspaces, query, { linked = false } = {}) {
   const primary = workspaces.filter((w) => !w.worktree?.is_linked_worktree);
   const q = query.toLowerCase();
   const byId = primary.find((w) => w.workspace_id === query);
@@ -100,7 +101,12 @@ export function resolveWorkspace(workspaces, query) {
   const matches = primary.filter((w) => w.label.toLowerCase() === q || w.worktree?.repo_name.toLowerCase() === q);
   if (matches.length === 1) return matches[0].workspace_id;
   const list = (ws) => ws.map((w) => `${w.label} (${w.workspace_id})`).join(", ");
-  throw new Error(matches.length ? `"${query}" is ambiguous: ${list(matches)}` : `No primary workspace "${query}". Available: ${list(primary)}`);
+  if (matches.length) throw new Error(`"${query}" is ambiguous: ${list(matches)}`);
+  const wts = workspaces.filter((w) => w.worktree?.is_linked_worktree && (w.workspace_id === query || w.label.toLowerCase() === q));
+  if (linked && wts.length === 1) return wts[0].workspace_id;
+  if (linked && wts.length) throw new Error(`"${query}" is ambiguous: ${list(wts)}`);
+  if (wts.length) throw new Error(`"${query}" is a worktree workspace; --worktree needs a primary workspace`);
+  throw new Error(`No ${linked ? "" : "primary "}workspace "${query}". Available: ${list(linked ? workspaces : primary)}`);
 }
 
 // Starts `agent` in an existing shell pane. piArgs are extra pi flags (slice C passes --fork).
@@ -199,7 +205,7 @@ export async function runCmd({ repo, worktree, base, reuse, label, kickoff, agen
   } else {
     if (!repo) throw new Error("run needs --repo or --reuse");
     const workspaces = await workspaceList(signal);
-    const source = resolveWorkspace(workspaces, repo);
+    const source = resolveWorkspace(workspaces, repo, { linked: !worktree });
     const sourceWs = workspaces.find((w) => w.workspace_id === source);
     const repoRoot = sourceWs.worktree?.repo_root;
     const agent = override ?? await profileFor(repoRoot, signal);
@@ -221,9 +227,10 @@ export async function runCmd({ repo, worktree, base, reuse, label, kickoff, agen
       notes.push(...setup.notes);
       started = `worktree ${path}`;
     } else {
-      const created = (await herdr(["tab", "create", "--workspace", source, "--cwd", repoRoot, "--label", label, "--no-focus"], signal)).result;
+      const cwd = sourceWs.worktree?.checkout_path ?? repoRoot;
+      const created = (await herdr(["tab", "create", "--workspace", source, "--cwd", cwd, "--label", label, "--no-focus"], signal)).result;
       pane = created.root_pane.pane_id; tab = created.tab.tab_id;
-      workspaceId = source; workspaceLabel = sourceWs.label; path = repoRoot; repoName = sourceWs.worktree?.repo_name;
+      workspaceId = source; workspaceLabel = sourceWs.label; path = cwd; repoName = sourceWs.worktree?.repo_name;
       started = `tab ${tab}`;
     }
     progress(`Starting ${agent}…`);
@@ -261,7 +268,7 @@ export async function askCmd({ pane, question }, signal) {
 }
 
 const USAGE = `Usage: hub-dispatch agents --scope P… [--exclude P…]   (values split on commas/spaces, ~ expanded, flags repeatable)
-       hub-dispatch run (--repo X [--worktree BRANCH [--base REF]] | --reuse PANE) --label L -- <kickoff>
+       hub-dispatch run (--repo <ws|repo|worktree ws> [--worktree BRANCH [--base REF]] | --reuse PANE) --label L -- <kickoff>
        hub-dispatch collect <pane> [--lines N]
        hub-dispatch ask <pane> "<question>"`;
 
