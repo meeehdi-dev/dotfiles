@@ -10,6 +10,9 @@ fish_config theme choose catppuccin-mocha --color-theme=dark
 # global exports
 set -gx EDITOR nvim
 set -gx GPG_TTY (tty)
+# gpg-agent serves SSH too, so SSH keys get GPG's idle cache (see .gnupg/gpg-agent.conf).
+gpgconf --launch gpg-agent
+set -gx SSH_AUTH_SOCK (gpgconf --list-dirs agent-ssh-socket)
 
 # exports
 set -x BUN_INSTALL "$HOME/.bun"
@@ -20,23 +23,16 @@ set -x HOMEBREW_NO_ENV_HINTS "1"
 # interactive rm for folders
 alias rm "rm -I"
 
-# Warm credentials manually; the hour count applies only to SSH, not GPG's cache.
+# Warm credentials; gpg-agent keeps SSH and GPG unlocked while used (1h idle, 24h max).
 function work
-    set -l hours 1
-    if test (count $argv) -gt 0
-        set hours $argv[1]
-    end
-    if test (count $argv) -gt 1; or not string match -rq '^0*[1-9][0-9]*$' -- "$hours"
-        printf 'Usage: work [positive whole-number hours]\n' >&2
-        return 1
-    end
-
     set -l signing_key (command git config --get user.signingkey)
     if test $status -ne 0; or test -z "$signing_key"
         printf 'work: Git user.signingkey is required\n' >&2
         return 1
     end
-    command ssh-add -t "$hours"h "$HOME/.ssh/id_ed25519"; or return $status
+    # SSH pinentry opens on gpg-agent's startup tty; point it at this terminal.
+    command gpg-connect-agent updatestartuptty /bye >/dev/null; or return $status
+    printf 'work credential warm-up\n' | command ssh-keygen -Y sign -f "$HOME/.ssh/id_ed25519.pub" -n work >/dev/null; or return $status
     printf 'work credential warm-up\n' | command gpg --local-user "$signing_key" --sign --output /dev/null
 end
 

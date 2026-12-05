@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check that commit signing (GPG) and push (SSH agent) credentials are unlocked, without prompting:
+# Check that commit signing (GPG) and push (SSH, served by gpg-agent and checked via its cached flag) credentials are unlocked, without prompting:
 # a GPG pinentry prompt hangs agent sessions and breaks the terminal display.
 # Usage: git-creds-check          check now; exit 1 with the reason when locked
 #        git-creds-check --hook   agent hook: reads {"tool_input":{"command":…}} on stdin and checks only
@@ -19,5 +19,6 @@ key=$(git config user.signingkey)
 if [ -n "$key" ] && ! echo | gpg --batch --pinentry-mode error --local-user "$key" --sign -o /dev/null 2>/dev/null; then
   echo "GPG signing key $key is locked."; fail=1
 fi
-ssh-add -l >/dev/null 2>&1 || { echo "SSH agent has no unlocked identities (run ssh-add)."; fail=1; }
+gpg-connect-agent 'keyinfo --ssh-list' /bye 2>/dev/null | grep -Eq '^S KEYINFO ([^ ]+ ){4}1 ' \
+  || { echo "SSH key is locked (run work)."; fail=1; }
 exit $fail

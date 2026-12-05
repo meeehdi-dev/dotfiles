@@ -20,9 +20,15 @@ case "${0##*/}" in
         [ -n "$WORK_TEST_KEY" ] || exit 1
         printf "%s\n" "$WORK_TEST_KEY"
         ;;
-    ssh-add)
-        printf "ssh-add\n" >> "$WORK_TEST_DIR/log"
-        [ "$#" = 3 ] && [ "$1" = -t ] && [ "$2" = "${WORK_TEST_HOURS}h" ] && [ "$3" = "$HOME/.ssh/id_ed25519" ] || exit 91
+    gpg-connect-agent)
+        printf "agent\n" >> "$WORK_TEST_DIR/log"
+        [ "$#" = 2 ] && [ "$1" = updatestartuptty ] && [ "$2" = /bye ] || exit 94
+        exit "$WORK_TEST_AGENT_STATUS"
+        ;;
+    ssh-keygen)
+        printf "ssh\n" >> "$WORK_TEST_DIR/log"
+        [ "$#" = 6 ] && [ "$1" = -Y ] && [ "$2" = sign ] && [ "$3" = -f ] && [ "$4" = "$HOME/.ssh/id_ed25519.pub" ] && [ "$5" = -n ] && [ "$6" = work ] || exit 91
+        [ "$(cat)" = "work credential warm-up" ] || exit 95
         exit "$WORK_TEST_SSH_STATUS"
         ;;
     gpg)
@@ -34,12 +40,12 @@ case "${0##*/}" in
         ;;
 esac' > "$WORK_TEST_DIR/stub"
 command chmod +x "$WORK_TEST_DIR/stub"
-for name in git ssh-add gpg
+for name in git gpg-connect-agent ssh-keygen gpg
     command ln -s stub "$WORK_TEST_DIR/$name"
 end
 set -gx PATH "$WORK_TEST_DIR" $PATH
 set -gx WORK_TEST_KEY test-signing-identity
-set -gx WORK_TEST_HOURS 1
+set -gx WORK_TEST_AGENT_STATUS 0
 set -gx WORK_TEST_SSH_STATUS 0
 set -gx WORK_TEST_GPG_STATUS 0
 
@@ -54,17 +60,17 @@ function check --argument-names label expected_status expected_log
     end
 end
 
-set -l success (printf 'ssh-add\ngpg' | string collect)
+set -l success (printf 'agent\nssh\ngpg' | string collect)
 check default 0 "$success"
-set -gx WORK_TEST_HOURS 2
-check override 0 "$success" 2
-check invalid-hours 1 '' 0
+check extra-args 0 "$success" 5
 set -gx WORK_TEST_KEY ''
 check missing-key 1 ''
 set -gx WORK_TEST_KEY test-signing-identity
-set -gx WORK_TEST_HOURS 1
+set -gx WORK_TEST_AGENT_STATUS 6
+check agent-failure 6 agent
+set -gx WORK_TEST_AGENT_STATUS 0
 set -gx WORK_TEST_SSH_STATUS 7
-check ssh-failure 7 ssh-add
+check ssh-failure 7 (printf 'agent\nssh' | string collect)
 set -gx WORK_TEST_SSH_STATUS 0
 set -gx WORK_TEST_GPG_STATUS 8
 check gpg-failure 8 "$success"
