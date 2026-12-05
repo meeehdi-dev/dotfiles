@@ -4,4 +4,3 @@
 --ignore=\.test\.mjs
 --ignore=^\.claude/worktrees
 --ignore=^\.claude/settings\.base\.json
---ignore=^/?hub

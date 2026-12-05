@@ -4,7 +4,6 @@
   "defaultProvider": "claude-code",
   "defaultModel": "claude-opus-5-5",
   "packages": [
-    "npm:@plannotator/pi-extension",
     {
       "source": "git:github.com/DietrichGebert/ponytail",
       "skills": [
@@ -16,12 +15,6 @@
     },
     "https://github.com/earendil-works/pi-claude-code",
     "npm:@shopify/ai-toolkit"
-  ],
-  "skills": [
-    "-~/.agents/skills/plannotator/SKILL.md",
-    "-~/.agents/skills/plannotator-annotate/SKILL.md",
-    "-~/.agents/skills/plannotator-inbox/SKILL.md",
-    "-~/.agents/skills/plannotator-last/SKILL.md"
   ],
   "terminal": {
     "showTerminalProgress": true
