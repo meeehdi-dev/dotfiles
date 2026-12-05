@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the shared Claude setup into Claude config dirs. Idempotent: a second run changes nothing.
-# - Links CLAUDE.md, workflow/ (statusline), agents/*.md, rules/agents.md (relative
+# - Links CLAUDE.md, workflow/ (statusline), agents/*.md (relative
 #   links, like stow), plus skills/gh, skills/herdr from ~/.agents/skills (shared with pi). Never replaces a real file or folder, or a symlink pointing elsewhere (even dangling).
 # - Removes dangling symlinks in skills/, agents/, rules/ whose chain ends inside dotfiles (e.g. retired /work skills, wf-* agents).
 # - Merges statusLine, the git-creds-check PreToolUse hook (Bash), the ponytail marketplace and enabledPlugins into settings.json with jq,
@@ -129,7 +129,7 @@ for cfg in "$@"; do
   printf '%s' "$stale_list" | while IFS= read -r l; do
     case $l in "$cfg"/*) rm "$l" && echo "removed dangling $l" ;; esac
   done
-  for item in CLAUDE.md workflow agents/*.md rules/agents.md; do
+  for item in CLAUDE.md workflow agents/*.md; do
     for path in "$src"/$item; do
       [ -e "$path" ] && link "$path" "$cfg/${path#"$src"/}"
     done

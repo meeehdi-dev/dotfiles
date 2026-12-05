@@ -14,7 +14,7 @@ for agent in explorer planner reviewer; do
   check "$agent read-only" grep -qx 'disallowedTools: Edit, NotebookEdit, Agent' "$ROOT/agents/$agent.md"
 done
 check 'no auto-chaining' grep -q "don't chain plan → build → review automatically" "$ROOT/CLAUDE.md"
-if grep -En '/work|wf-|workflow phase|rules\.md' "$ROOT/CLAUDE.md" "$ROOT/rules/agents.md" "$ROOT"/agents/*.md; then
+if grep -En '/work|wf-|workflow phase|rules\.md' "$ROOT/CLAUDE.md" "$ROOT"/agents/*.md; then
   echo 'FAIL stale /work workflow references' >&2; exit 1
 fi
 
@@ -68,4 +68,11 @@ check 'retired skill link removed' test ! -L "$T/retired/skills/work"
 check 'retired agent link removed' test ! -L "$T/retired/agents/wf-builder.md"
 check 'unrelated dangling link kept' test -L "$T/retired/skills/other"
 check 'new agents linked' test -e "$T/retired/agents/planner.md"
+
+# The retired rules/agents.md link is removed; pi's AGENTS.md is the shared CLAUDE.md.
+mkdir -p "$T/rules-old/rules"
+ln -s "$ROOT/rules/agents.md" "$T/rules-old/rules/agents.md"
+bash "$ROOT/link.sh" "$T/rules-old" > /dev/null
+check 'retired rules link removed' test ! -L "$T/rules-old/rules/agents.md"
+check 'pi AGENTS.md links CLAUDE.md' test "$(readlink "$ROOT/../.pi/agent/AGENTS.md")" = ../../.claude/CLAUDE.md
 echo 'all contracts passed'

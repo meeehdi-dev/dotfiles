@@ -24,6 +24,7 @@
 - Git is read-only unless explicitly authorized. Authority to change code does not authorize publishing, worktree cleanup, or rewriting history.
 - Use the `gh` CLI when possible for GitHub operations.
 - Use Conventional Commits for commit messages.
+- Never add `Co-Authored-By` or other AI attribution trailers/lines to commit messages or PR descriptions.
 - A hook runs `git-creds-check` before every `git commit`/`git push` and blocks it while GPG or SSH is locked. When it blocks, stop and ask me to unlock them; never work around it (a GPG prompt hangs the session).
 
 ## Jira, Cloudflare, Coolify, Shopify, and Heroku
@@ -41,7 +42,7 @@
 
 ## Subagents
 
-- Planning requests always go to `planner` (after `explorer` when the cause or code location is unknown); never plan inline. Show the plan in chat; use Plannotator only when I ask for it.
+- Planning requests always go to `planner` (after `explorer` when the cause or code location is unknown); never plan inline. Show the plan in chat.
 - Building always goes to `builder`, even for a single slice; run builders in parallel when slices touch disjoint files.
 - Reviewing always goes to `reviewer`; never review inline.
 - Use `explorer` on your own for broad read-only searches (many files, unknown location) instead of reading them in the main context.
@@ -49,5 +50,5 @@
 
 ## Communication
 
-- Be concise: summarize the outcome, actual checks, and material limitations. Show relevant file paths clearly.
+- Show relevant file paths clearly.
 - Do not create reports or journals unless requested or required by applicable instructions.
