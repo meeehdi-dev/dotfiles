@@ -3,13 +3,19 @@
 set -uo pipefail
 bin=$(cd "$(dirname "$0")/.." && pwd)/git-creds-check
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-# Stub gpg (exit $GPG_RC) and gpg-connect-agent (key cached flag $SSH_CACHED, or no keys when SSH_NONE=1).
+# Stub gpg (exit $GPG_RC), gpg-connect-agent (key cached flag $SSH_CACHED, or no keys when SSH_NONE=1) and ssh -G (identityagent $SSH_AGENT, none when empty).
 mkdir "$T/bin"
 printf '#!/bin/sh\nexit ${GPG_RC:-0}\n' >"$T/bin/gpg"
 cat >"$T/bin/gpg-connect-agent" <<'S'
 #!/bin/sh
 [ "${SSH_NONE:-0}" = 1 ] || echo "S KEYINFO GRIP D - - ${SSH_CACHED:-1} P - - -"
 echo OK
+S
+cat >"$T/bin/ssh" <<'S'
+#!/bin/sh
+[ "$*" = "-G github.com" ] || exit 90
+echo "user git"
+[ -z "${SSH_AGENT-/home/u/.gnupg/S.gpg-agent.ssh}" ] || echo "identityagent ${SSH_AGENT-/home/u/.gnupg/S.gpg-agent.ssh}"
 S
 chmod +x "$T/bin/"*
 export PATH="$T/bin:$PATH" GIT_CONFIG_GLOBAL=$T/gitconfig
@@ -25,6 +31,9 @@ hook() { # expected-exit command
 GPG_RC=2 "$bin" >/dev/null && { echo "FAIL locked gpg passed"; fail=1; }
 SSH_CACHED=- "$bin" >/dev/null && { echo "FAIL uncached ssh passed"; fail=1; }
 SSH_NONE=1 "$bin" >/dev/null && { echo "FAIL no ssh keys passed"; fail=1; }
+SSH_AGENT= "$bin" >/dev/null && { echo "FAIL ssh without IdentityAgent passed"; fail=1; }
+SSH_AGENT=SSH_AUTH_SOCK "$bin" >/dev/null && { echo "FAIL ssh on inherited agent passed"; fail=1; }
+SSH_AGENT=/tmp/S.gpg-agent.ssh.bak "$bin" >/dev/null && { echo "FAIL wrong agent path passed"; fail=1; }
 
 hook 0 'git commit -m x'
 export GPG_RC=2
