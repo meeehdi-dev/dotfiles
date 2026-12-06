@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -106,6 +107,7 @@ test("context hook gives orphaned subagent calls a result with child session pat
   assert.equal(res.messages[2], inserted[0]);
   assert.equal(inserted[0].isError, true);
   assert.match(inserted[0].content[0].text, /no recorded result/);
+  assert.match(inserted[0].content[0].text, /instead of restarting/);
   assert.match(inserted[0].content[0].text, /call_1-0\.jsonl/);
   assert.match(inserted[0].content[0].text, /partial findings/);
   assert.equal(await hook({ messages: messages.filter((m) => m !== messages[1]) }, ctx), undefined);
@@ -172,4 +174,33 @@ test("subagent session param rejects paths outside the parent's session dirs; ac
   mkdirSync(sib);
   writeFileSync(join(sib, "x-0.jsonl"), "");
   assert.match((await run(join(sib, "x-0.jsonl"))).content[0].text, /Unknown agent/);
+});
+
+test("subagent prompt guidelines explain session resume", async (t) => {
+  const { ext } = await loadSubagent(t);
+  const guidelines = ext.tools.get("subagent").definition.promptGuidelines.join("\n");
+  assert.ok(guidelines.includes('ls -t "${PI_SESSION_FILE%.jsonl}"'));
+  assert.match(guidelines, /PI_SESSION_FILE/);
+});
+
+test("sessionNote adds a resume line only for failed children with a session file", () => {
+  const a = source.indexOf("function isFailedResult(");
+  const b = source.indexOf("\nfunction getFailureEvidence");
+  const c = source.indexOf("function sessionNote(");
+  const d = source.indexOf("\nfunction lastSessionOutput");
+  const sessionNote = runInNewContext(stripTypeScriptTypes(source.slice(a, b) + source.slice(c, d)) + "\nsessionNote;", { fs });
+  const dir = mkdtempSync(join(tmpdir(), "sn-"));
+  const file = join(dir, "x-0.jsonl");
+  writeFileSync(file, "");
+  for (const status of ["failed", "aborted"]) {
+    const note = sessionNote({ agent: "a", status, sessionFile: file });
+    assert.ok(note.includes(`Session: ${file}`));
+    assert.ok(note.includes(`session: "${file}"`));
+    assert.match(note, /instead of restarting/);
+  }
+  assert.equal(sessionNote({ agent: "a", status: "done", sessionFile: file }), `\nSession: ${file}`);
+  assert.equal(sessionNote({ agent: "a", status: "failed" }), "");
+  const missing = join(dir, "missing.jsonl");
+  assert.equal(sessionNote({ agent: "a", status: "failed", sessionFile: missing }), `\nSession: ${missing}`);
+  rmSync(dir, { recursive: true, force: true });
 });

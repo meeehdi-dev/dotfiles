@@ -1,4 +1,4 @@
-// Synced with upstream pi example (1.8.0); local patch: child session history (--session, session param, interrupted-call recovery).
+// Synced with upstream pi example (1.8.0); local patch: child session history (--session, session param, interrupted-call recovery, resume hints).
 /**
  * Subagent Tool - Delegate tasks to specialized agents
  *
@@ -389,7 +389,11 @@ function findChildSessionFile(parentFile: string, toolCallId: string, index: num
 const activeSessions = new Set<string>();
 
 function sessionNote(r: SingleResult): string {
-	return r.sessionFile ? `\nSession: ${r.sessionFile}` : "";
+	if (!r.sessionFile) return "";
+	const note = `\nSession: ${r.sessionFile}`;
+	return isFailedResult(r) && fs.existsSync(r.sessionFile)
+		? `${note}\nInterrupted: history is saved. Resume with subagent { agent: "${r.agent}", task: "Continue where you left off", session: "${r.sessionFile}" } instead of restarting.`
+		: note;
 }
 
 function lastSessionOutput(file: string): string {
@@ -700,7 +704,7 @@ export default function (pi: ExtensionAPI) {
 						}
 						return `### [${name}] ${file}\n\n${last ? truncateModelOutput(last) : "no session recorded"}`;
 					});
-					const text = `Subagent has no recorded result (likely interrupted when the parent session ended). Continue a child with subagent { agent, task, session: <path> }.\n\n${sections.join("\n\n")}`;
+					const text = `Subagent has no recorded result (likely interrupted when the parent session ended). Resume each child that has a recorded session with subagent { agent, task: "Continue where you left off", session: <path> } instead of restarting; for chains, then run the remaining steps.\n\n${sections.join("\n\n")}`;
 					pending.push({
 						role: "toolResult",
 						toolCallId: part.id,
@@ -727,6 +731,11 @@ export default function (pi: ExtensionAPI) {
 			"To continue an earlier single child, pass its `session` path (from a `Session:` line).",
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 		].join(" "),
+		promptSnippet: "Delegate tasks to specialized subagents (single, parallel, chain); resume a child via session path",
+		promptGuidelines: [
+			"If a subagent call failed, was aborted, or returned no result, resume its child with subagent `session: <path>` (single mode, same agent) instead of re-running the task from scratch.",
+			"If a subagent `Session:` path is no longer in context, child sessions are stored as `<parent session file without .jsonl>/<toolCallId>-<index>.jsonl`; list them with `ls -t \"${PI_SESSION_FILE%.jsonl}\"`.",
+		],
 		parameters: SubagentParams,
 
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
@@ -895,7 +904,7 @@ export default function (pi: ExtensionAPI) {
 								{
 									type: "text",
 									text:
-										truncateModelOutput(`Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}`) +
+										truncateModelOutput(`Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}; after resuming it, run the remaining chain steps`) +
 										results.map(sessionNote).join(""),
 								},
 							],
