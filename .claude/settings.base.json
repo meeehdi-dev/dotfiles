@@ -4,7 +4,8 @@
   "autoMemoryEnabled": false,
   "promptSuggestionEnabled": false,
   "permissions": {
-    "defaultMode": "auto"
+    "defaultMode": "default",
+    "disableAutoMode": "disable"
   },
   "enabledPlugins": {
     "cc-plugin-example-prompts@builtin": false
