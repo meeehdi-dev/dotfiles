@@ -61,8 +61,8 @@ function parseClaudeUsage(value: unknown): UsageWindow[] {
     const window = body[key] as Record<string, unknown> | null | undefined;
     return [key, {
       limit_window_seconds: seconds,
-      used_percent: window?.utilization,
-      reset_at: typeof window?.resets_at === "string" ? Date.parse(window.resets_at) / 1000 : NaN,
+      used_percent: window?.utilization ?? (isRecord(window) ? 0 : undefined),
+      reset_at: window?.resets_at == null ? (isRecord(window) ? 0 : NaN) : typeof window.resets_at === "string" ? Date.parse(window.resets_at) / 1000 : NaN,
     }];
   })) });
 }
@@ -147,12 +147,14 @@ export default function usage(pi: ExtensionAPI) {
       }
       const theme = ctx.ui.theme;
       const parts = latest.map((window) => {
-        const used = Math.round(window.percent / 100 * 8);
-        const remaining = 100 - window.percent;
+        const reset = window.resetAt * 1000 <= Date.now();
+        const percent = reset ? 0 : window.percent;
+        const used = Math.round(percent / 100 * 8);
+        const remaining = 100 - percent;
         const remainingCells = 8 - used;
         const warning = remaining <= 10;
         const bar = `${remainingCells ? theme.fg(warning ? "warning" : window.label === "7d" ? "mdLink" : "accent", "█".repeat(remainingCells)) : ""}${used ? theme.fg("muted", "░".repeat(used)) : ""}`;
-        return `${theme.fg(warning ? "warning" : "text", `${Math.round(remaining)}%`)} ${bar}${theme.fg("muted", ` ↻${countdown(window.resetAt)}`)}`;
+        return `${theme.fg(warning ? "warning" : "text", `${Math.round(remaining)}%`)} ${bar}${reset ? "" : theme.fg("muted", ` ↻${countdown(window.resetAt)}`)}`;
       });
       ctx.ui.setStatus(STATUS, parts.join(theme.fg("dim", " │ ")));
     };
