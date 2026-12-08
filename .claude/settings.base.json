@@ -4,8 +4,7 @@
   "autoMemoryEnabled": false,
   "promptSuggestionEnabled": false,
   "permissions": {
-    "defaultMode": "default",
-    "disableAutoMode": "disable"
+    "defaultMode": "auto"
   },
   "enabledPlugins": {
     "cc-plugin-example-prompts@builtin": false
@@ -15,5 +14,8 @@
     "ponytail:ponytail-debt": "off",
     "ponytail:ponytail-gain": "off",
     "ponytail:ponytail-help": "off"
+  },
+  "env": {
+    "CLAUDE_CODE_AUTO_MODE_MODEL": "claude-sonnet-5"
   }
 }
