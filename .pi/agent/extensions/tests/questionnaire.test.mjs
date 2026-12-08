@@ -64,3 +64,27 @@ test("no UI or pre-aborted signal throws", async () => {
   await assert.rejects(run(qs, [], { hasUI: false }).done, /interactive UI/);
   await assert.rejects(run(qs, [undefined], { signal: AbortSignal.abort() }).done, /Aborted/);
 });
+
+// agent_before_settle enforcer
+const h = (n) => loaded.extensions[0].handlers.get(n)[0];
+const reply = (content) => [{ role: "assistant", content }];
+const settle = (messages, { hasUI = true } = {}) => h("agent_before_settle")(
+  { entries: [], outcome: "completed", context: { canContinue: true, contextMessages: messages } }, { hasUI });
+const text = (t) => [{ type: "text", text: t }];
+
+test("question at end of reply nudges once per run", async () => {
+  await h("agent_start")({}, {});
+  const r = await settle(reply(text("Done.\nShould I commit?")));
+  assert.equal(r.continue, true);
+  assert.equal(r.entries[0].customType, "questionnaire-nudge");
+  assert.equal(await settle(reply(text("Should I commit?"))), undefined);
+  await h("agent_start")({}, {});
+  assert.ok(await settle(reply(text("Should I commit?"))));
+});
+
+test("no nudge for ? only in code, tool calls, or without UI", async () => {
+  await h("agent_start")({}, {});
+  assert.equal(await settle(reply(text("Run:\n```js\nx ? 1 : 2\n```\nand `a?b` see https://x.io/?q=1"))), undefined);
+  assert.equal(await settle(reply([...text("Why?"), { type: "toolCall", name: "bash" }])), undefined);
+  assert.equal(await settle(reply(text("Why?")), { hasUI: false }), undefined);
+});

@@ -3,11 +3,26 @@ import { Type } from "typebox";
 
 const OTHER = "Other…";
 
+const NUDGE = "Your last reply asked the user something in plain text. Ask it now with the questionnaire tool (recommended option first) and don't repeat the rest of the reply. If nothing actually needs an answer, reply with just \"ok\".";
+
 export default function (pi: ExtensionAPI) {
+  let nudged = false;
+  pi.on("agent_start", () => { nudged = false; });
+  pi.on("agent_before_settle", (event, ctx) => {
+    if (nudged || !ctx.hasUI || event.outcome !== "completed" || !event.context.canContinue) return;
+    const last: any = event.context.contextMessages.at(-1);
+    if (last?.role !== "assistant" || !Array.isArray(last.content) || last.content.some((c: any) => c.type === "toolCall")) return;
+    const text = last.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n")
+      .replace(/```[\s\S]*?(```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/https?:\/\/\S+/g, "");
+    if (!text.slice(-600).includes("?")) return;
+    nudged = true;
+    return { entries: [...event.entries, { type: "custom_message", customType: "questionnaire-nudge", content: NUDGE, display: false }], continue: true };
+  });
   pi.registerTool({
     name: "questionnaire",
     label: "Questionnaire",
     description: "Ask the user one or more questions in a single call, answered in order; returns `id: answer` lines. Batch related clarifying questions instead of asking one per turn.",
+    promptGuidelines: ["Use questionnaire for every question to the user, including open questions from a plan and end-of-reply offers like 'Should I…?'; never end a reply with a question in text."],
     parameters: Type.Object({
       questions: Type.Array(Type.Object({
         id: Type.String({ description: "Short key used in the answer, e.g. 'db'" }),
