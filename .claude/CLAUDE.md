@@ -3,6 +3,7 @@
 ## Decisions and authority
 
 - Use your judgment for implementation details and relevant edge cases. Ask when ambiguity materially affects scope, risk, or the intended result.
+- In pi, ask questions with the `questionnaire` tool, batching related ones into a single call.
 - Preserve unrelated user work and existing safety protections.
 - Require explicit task authority for new dependencies, installs, lockfile/snapshot updates, migrations, deployment, and destructive actions. Ask when authority is unclear.
 
