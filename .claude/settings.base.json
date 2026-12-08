@@ -16,6 +16,6 @@
     "ponytail:ponytail-help": "off"
   },
   "env": {
-    "CLAUDE_CODE_AUTO_MODE_MODEL": "claude-sonnet-5"
+    "CLAUDE_CODE_AUTO_MODE_MODEL": "claude-haiku-5-5"
   }
 }
