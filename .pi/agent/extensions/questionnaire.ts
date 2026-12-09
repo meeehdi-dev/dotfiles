@@ -69,7 +69,7 @@ export default function (pi: ExtensionAPI) {
     name: "questionnaire",
     label: "Questionnaire",
     description: "Ask the user one or more questions in a single call, answered in order; returns `id: answer` lines. Batch related clarifying questions instead of asking one per turn.",
-    promptGuidelines: ["Use questionnaire for every question to the user, including open questions from a plan and end-of-reply offers like 'Should I…?'; never end a reply with a question in text.", "On questionnaire questions with options, set `recommended` to the option you recommend (exactly one of options)."],
+    promptGuidelines: ["Use questionnaire for every question to the user, including open questions from a plan and end-of-reply offers like 'Should I…?'; never end a reply with a question in text.", "The user can't see tool results (subagent output, plans, reviews, command output). Before calling questionnaire, write in the same message the context the questions depend on (the plan, its slices, the findings); a question like 'Build slices 1-7?' must never be the first time the user sees them.", "On questionnaire questions with options, set `recommended` to the option you recommend (exactly one of options)."],
     parameters: Type.Object({
       questions: Type.Array(Type.Object({
         id: Type.String({ description: "Short key used in the answer, e.g. 'db'" }),
