@@ -204,3 +204,17 @@ test("sessionNote adds a resume line only for failed children with a session fil
   assert.equal(sessionNote({ agent: "a", status: "failed", sessionFile: missing }), `\nSession: ${missing}`);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("loadAgentsFromDir skips mode: primary agents, keeps subagent and no-mode ones", async (t) => {
+  const src = readFileSync(new URL("../subagent/agents.ts", import.meta.url), "utf8");
+  const code = src.slice(src.indexOf("function parseToolList("), src.indexOf("function isDirectory("));
+  const { parseFrontmatter } = await import(pathToFileURL(join(piRoot, "dist/index.js")));
+  const loadAgentsFromDir = runInNewContext(stripTypeScriptTypes(code) + "\nloadAgentsFromDir;", { fs, path: { join }, parseFrontmatter });
+  const dir = mkdtempSync(join(tmpdir(), "agents-mode-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [name, mode] of [["prim", "mode: primary\n"], ["sub", "mode: subagent\n"], ["plain", ""]]) {
+    writeFileSync(join(dir, `${name}.md`), `---\nname: ${name}\ndescription: d\n${mode}---\nbody\n`);
+  }
+  const names = loadAgentsFromDir(dir, "user").map((a) => a.name).sort();
+  assert.deepEqual([...names], ["plain", "sub"]);
+});

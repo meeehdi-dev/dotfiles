@@ -36,6 +36,7 @@ type AgentFrontmatter = {
 	description?: unknown;
 	tools?: unknown;
 	model?: unknown;
+	mode?: unknown;
 };
 
 /**
@@ -90,6 +91,8 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		if (typeof frontmatter.name !== "string" || typeof frontmatter.description !== "string") {
 			continue;
 		}
+
+		if (frontmatter.mode === "primary") continue; // piano primary agents are not subagents
 
 		agents.push({
 			name: frontmatter.name,
