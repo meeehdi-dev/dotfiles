@@ -1,13 +1,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Text } from "@earendil-works/pi-tui";
+import { Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 const OTHER = "Other…";
 const NOTE_PROMPT = "Anything else? (optional)";
 const DISMISSED = "The owner closed the questionnaire to answer in their own words; their next message is the reply. Don't call questionnaire again or guess answers; end your turn.";
 
-const NUDGE = "Your last reply asked the user something in plain text. Ask it now with the questionnaire tool (put the context in `message`, set `recommended` on one option per question) and don't repeat the rest of the reply. If nothing actually needs an answer, reply with just \"ok\".";
+const NUDGE = "Your last reply asked the user something in plain text. Ask it now with the questionnaire tool alone (the context is already in your reply, so don't repeat it) and set `recommended` on one option per question. If nothing actually needs an answer, reply with just \"ok\".";
+
+// Thinking and tool results are hidden; the owner must see the context as reply text.
+const hasText = (m: any) => Array.isArray(m?.content) && m.content.some((c: any) => c.type === "text" && c.text?.trim());
+const REJECT = "questionnaire rejected: the owner sees no reply text before it (thinking and tool results are hidden). Write the context (plan, findings) as reply text first, then call questionnaire again.";
 
 type Opt = { label: string; description?: string; recommended?: boolean };
 type Q = { id: string; prompt: string; options?: Opt[]; allowOther?: boolean; placeholder?: string };
@@ -95,19 +98,27 @@ export default function (pi: ExtensionAPI) {
     nudged = true;
     return { entries: [...event.entries, { type: "custom_message", customType: "questionnaire-nudge", content: NUDGE, display: false }], continue: true };
   });
+  pi.on("tool_call", (event, ctx) => {
+    if (event.toolName !== "questionnaire") return;
+    // type "message" only: skips the hidden nudge (custom_message) and other non-message entries
+    const msgs = ctx.sessionManager.getBranch().filter((e: any) => e.type === "message").map((e: any) => e.message);
+    const i = msgs.findLastIndex((m: any) => m.role === "assistant" && m.content?.some?.((c: any) => c.type === "toolCall" && c.id === event.toolCallId));
+    if (i < 0) return; // no owning message: don't guess
+    if (hasText(msgs[i]) || (msgs[i - 1]?.role === "assistant" && hasText(msgs[i - 1]))) return;
+    return { block: true, reason: REJECT };
+  });
   pi.registerTool({
     name: "questionnaire",
     label: "Questionnaire",
-    description: "Ask the user one or more questions in a single call, answered in order; returns `id: answer` lines (plus an optional note from the owner). `message` (markdown) is shown with the questions and holds the context they depend on. If the owner dismisses it the call ends your turn.",
+    description: "Ask the user one or more questions in a single call, answered in order; returns `id: answer` lines (plus an optional note from the owner). Write the context the questions depend on as reply text before the call; a call without reply text is rejected. If the owner dismisses it the call ends your turn.",
     promptGuidelines: [
       "Use questionnaire for every question to the user, including open questions from a plan and end-of-reply offers like 'Should I…?'; never end a reply with a question in text.",
-      "The user can't see tool results (subagent output, plans, reviews, command output). Put the context the questions depend on (the plan, its slices, the findings) in questionnaire's `message` (markdown). Text before the call is allowed, but don't repeat it in `message`.",
+      "The user can't see your thinking or tool results (subagent output, plans, reviews, command output). Before calling questionnaire, write the context the questions depend on (the plan with its slices, the findings) as reply text; the questionnaire shows only the questions.",
       "Call questionnaire alone and last in the reply: no other tool calls in the same batch, no text after it.",
       "On questionnaire questions with options, set `recommended: true` on exactly one option and give every option a short `description`.",
       "If the questionnaire result says the owner closed it, end your turn and wait for their next message; don't call questionnaire again or guess answers.",
     ],
     parameters: Type.Object({
-      message: Type.String({ minLength: 1, maxLength: 20000, description: "Markdown shown above the questions: the context they depend on" }),
       questions: Type.Array(Type.Object({
         id: Type.String({ maxLength: 40, description: "Short key used in the answer, e.g. 'db'" }),
         prompt: Type.String({ maxLength: 2000, description: "Question shown to the user" }),
@@ -124,7 +135,6 @@ export default function (pi: ExtensionAPI) {
       const box = new Container();
       const n = args.questions?.length ?? 0;
       box.addChild(new Text(theme.fg("toolTitle", theme.bold("questionnaire ")) + theme.fg("muted", `${n} question${n === 1 ? "" : "s"}`), 0, 0));
-      if (args.message) box.addChild(new Markdown(args.message, 0, 0, getMarkdownTheme()));
       return box;
     },
     renderResult(result: any, _opts: any, theme: any) {
@@ -134,9 +144,9 @@ export default function (pi: ExtensionAPI) {
     },
     async execute(_id, params, signal, _onUpdate, ctx) {
       if (!ctx.hasUI) throw new Error("questionnaire needs an interactive UI");
-      const { message, questions } = params as { message: string; questions: Q[] };
+      const { questions } = params as { questions: Q[] };
       if (!(ctx.mode === "rpc" && process.env.PIANO_UI === "1")) return sequential(questions, signal, ctx);
-      const raw = await ctx.ui.input("piano:questionnaire", JSON.stringify({ message, questions }), { signal });
+      const raw = await ctx.ui.input("piano:questionnaire", JSON.stringify({ questions }), { signal });
       if (signal?.aborted) throw new Error("Aborted");
       if (raw === undefined) return result({ answers: [], dismissed: true });
       const reply = validate(questions, raw);
