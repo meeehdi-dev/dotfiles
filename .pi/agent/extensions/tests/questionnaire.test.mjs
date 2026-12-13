@@ -19,7 +19,7 @@ function run(questions, script, { hasUI = true, signal } = {}) {
   const calls = [];
   const next = (kind) => (title, arg) => { calls.push([kind, title, arg]); return Promise.resolve(script.shift()); };
   const ctx = { hasUI, ui: { select: next("select"), input: next("input") } };
-  return { calls, done: tool.execute("q-1", { questions }, signal, undefined, ctx) };
+  return { calls, done: tool.execute("q-1", { message: "ctx", questions }, signal, undefined, ctx) };
 }
 const qs = [
   { id: "db", prompt: "Which DB?", options: [{ label: "pg" }, { label: "sqlite" }] },
@@ -116,29 +116,21 @@ test("no nudge for ? only in code, tool calls, or without UI", async () => {
   assert.equal(await settle(reply(text("Why?")), { hasUI: false }), undefined);
 });
 
-// tool_call gate: the owner must see reply text before the questionnaire
-const gate = (branch, toolName = "questionnaire") =>
-  h("tool_call")({ toolName, toolCallId: "c1" }, { sessionManager: { getBranch: () => branch } });
-const msg = (message) => ({ type: "message", message });
-const asst = (...content) => msg({ role: "assistant", content });
-const call = { type: "toolCall", id: "c1", name: "questionnaire" };
-const nudge = { type: "custom_message", customType: "questionnaire-nudge", content: "x", display: false };
-
-test("tool_call gate allows text in the same or previous assistant message", async () => {
-  assert.equal(await gate([asst(...text("Plan: ..."), call)]), undefined);
-  assert.equal(await gate([asst(...text("Should I?")), nudge, asst(call)]), undefined);
+test("no tool_call handler is registered", () => {
+  assert.equal(loaded.extensions[0].handlers.get("tool_call"), undefined);
 });
 
-test("tool_call gate ignores other tools and unknown ids", async () => {
-  assert.equal(await gate([asst(call)], "bash"), undefined);
-  assert.equal(await gate([asst({ ...call, id: "other" })]), undefined);
-});
-
-test("tool_call gate blocks without reply text", async () => {
-  const toolResult = msg({ role: "toolResult", content: text("long output") });
-  for (const branch of [[asst(...text("hi"), { type: "toolCall", id: "t" }), toolResult, asst(call)], [asst(...text("hi")), msg({ role: "user", content: "go" }), asst(call)], [asst(...text("  \n"), call)]]) {
-    const r = await gate(branch);
-    assert.equal(r.block, true);
-    assert.match(r.reason, /reply text first/);
+test("piano:questionnaire payload includes message", async () => {
+  const prev = process.env.PIANO_UI;
+  process.env.PIANO_UI = "1";
+  try {
+    const inputs = [];
+    const ctx = { hasUI: true, mode: "rpc", ui: { input: (title, raw) => { inputs.push([title, raw]); return Promise.resolve(JSON.stringify({ answers: [{ id: "name", answer: "x", custom: true }], dismissed: false })); } } };
+    const r = await tool.execute("q-1", { message: "ctx **md**", questions: qs.slice(1) }, undefined, undefined, ctx);
+    assert.equal(inputs[0][0], "piano:questionnaire");
+    assert.deepEqual(JSON.parse(inputs[0][1]), { message: "ctx **md**", questions: qs.slice(1) });
+    assert.equal(r.content[0].text, "name: x");
+  } finally {
+    if (prev === undefined) delete process.env.PIANO_UI; else process.env.PIANO_UI = prev;
   }
 });
