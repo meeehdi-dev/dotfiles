@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Install the shared Claude setup into Claude config dirs. Idempotent: a second run changes nothing.
-# - Links CLAUDE.md, workflow/ (statusline), agents/*.md (relative
+# - Links CLAUDE.md, agents/*.md (relative
 #   links, like stow), plus skills/gh, skills/herdr from ~/.agents/skills (shared with pi). Never replaces a real file or folder, or a symlink pointing elsewhere (even dangling).
-# - Removes dangling symlinks in skills/, agents/, rules/ whose chain ends inside dotfiles (e.g. retired /work skills, wf-* agents).
-# - Merges statusLine, the git-creds-check PreToolUse hook (Bash), the ponytail marketplace and enabledPlugins into settings.json with jq,
-#   removing only the exact obsolete phase-hook registrations. Other keys are kept; writes only on change.
+# - Removes dangling symlinks in skills/, agents/, rules/ and the retired workflow/ link whose chain ends inside dotfiles.
+# - Merges the git-creds-check PreToolUse hook (Bash), the ponytail marketplace and enabledPlugins into settings.json with jq,
+#   removing only the exact obsolete phase-hook and statusLine registrations. Other keys are kept; writes only on change.
 #   A key the user set differently, or invalid JSON, skips that whole config dir.
 # - Deep-merges settings.base.json (shared settings) into settings.json; a key the dir already has wins.
 # - Per-account layer: settings.<acct>.json (acct = lvmh, vo2; none for ~/.claude) is deep-merged over the base first.
@@ -79,6 +79,7 @@ for cfg in "$@"; do
     [ -d "$cfg/$sub" ] && [ ! -L "$cfg/$sub" ] || continue
     for l in "$cfg/$sub"/*; do stale "$l" && stale_list="$stale_list$l"$'\n'; done
   done
+  stale "$cfg/workflow" && stale_list="$stale_list$cfg/workflow"$'\n'
 done
 
 # Exact former registrations only; preserve custom hooks and mixed hook groups.
@@ -91,7 +92,6 @@ market='{"source":{"source":"github","repo":"DietrichGebert/ponytail"}}'
 merge='
   def has_path(p): try (getpath(p) != null) catch true;
   { conflicts: [
-      (if has_path(["statusLine"]) and .statusLine != $sl then "statusLine" else empty end),
       (if has_path(["extraKnownMarketplaces","ponytail"]) and .extraKnownMarketplaces.ponytail != $mk then "extraKnownMarketplaces.ponytail" else empty end),
       (if has_path(["enabledPlugins","ponytail@ponytail"]) and .enabledPlugins["ponytail@ponytail"] != true then "enabledPlugins.ponytail@ponytail" else empty end)
     ],
@@ -100,7 +100,7 @@ merge='
       | (if (.hooks.PreToolUse? | type) == "array" then .hooks.PreToolUse |= map(select(. != $hook)) else . end)
       | (if (.hooks.UserPromptSubmit? | type) == "array" then .hooks.UserPromptSubmit |= map(select(. != $ph)) else . end)
       | .hooks.PreToolUse |= (. // [] | if index([$ch]) then . else . + [$ch] end)
-      | .statusLine //= $sl
+      | (if .statusLine == $sl then del(.statusLine) else . end)
       | .extraKnownMarketplaces.ponytail //= $mk
       | .enabledPlugins["ponytail@ponytail"] //= true
     ) }'
@@ -129,7 +129,7 @@ for cfg in "$@"; do
   printf '%s' "$stale_list" | while IFS= read -r l; do
     case $l in "$cfg"/*) rm "$l" && echo "removed dangling $l" ;; esac
   done
-  for item in CLAUDE.md workflow agents/*.md; do
+  for item in CLAUDE.md agents/*.md; do
     for path in "$src"/$item; do
       [ -e "$path" ] && link "$path" "$cfg/${path#"$src"/}"
     done

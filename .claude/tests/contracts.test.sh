@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Agent/instruction and installer integration checks in disposable config dirs; no real-profile install.
 set -euo pipefail
-ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 T=$(mktemp -d)
 trap 'rm -rf -- "$T"' EXIT
 check() { local name=$1; shift; "$@" || { echo "FAIL $name" >&2; exit 1; }; echo "ok $name"; }
@@ -25,7 +25,7 @@ custom='{"matcher":"Bash","hooks":[{"type":"command","command":"echo custom"}]}'
 # A user-modified group containing our old command must not be rewritten or removed.
 mixed='{"matcher":"Skill|Agent","hooks":[{"type":"command","command":"bash ~/.claude/workflow/phase-hook.sh"},{"type":"command","command":"echo custom"}]}'
 jq -n --argjson h "$hook" --argjson ph "$prompt_hook" --argjson c "$custom" --argjson m "$mixed" \
-  '{worktree:{baseRef:"custom"},unrelated:true,hooks:{PreToolUse:[$h,$c,$m],UserPromptSubmit:[$ph],Stop:[$c]}}' > "$T/config/settings.json"
+  '{worktree:{baseRef:"custom"},unrelated:true,statusLine:{type:"command",command:"bash ~/.claude/workflow/statusline.sh"},hooks:{PreToolUse:[$h,$c,$m],UserPromptSubmit:[$ph],Stop:[$c]}}' > "$T/config/settings.json"
 # link.sh writes only into the explicitly supplied disposable fixture dirs.
 bash "$ROOT/link.sh" "$T/config" "$T/fresh" > "$T/install-output"
 check 'existing worktree preference and unrelated settings preserved' jq -e '.worktree.baseRef == "custom" and .unrelated == true' "$T/config/settings.json"
@@ -34,7 +34,8 @@ check 'only exact old hook registrations removed' jq -e --argjson c "$custom" --
   '.hooks.PreToolUse == [$c,$m,$g] and .hooks.UserPromptSubmit == [] and .hooks.Stop == [$c]' "$T/config/settings.json"
 check 'fresh settings have only the creds hook and no worktree preference' jq -e --argjson g "$creds" \
   '(has("worktree") | not) and .hooks == {PreToolUse: [$g]}' "$T/fresh/settings.json"
-check 'statusline still installed' jq -e '.statusLine.command == "bash ~/.claude/workflow/statusline.sh"' "$T/fresh/settings.json"
+check 'old statusline removed' jq -e 'has("statusLine") | not' "$T/config/settings.json"
+check 'no statusline installed' jq -e 'has("statusLine") | not' "$T/fresh/settings.json"
 cp "$T/config/settings.json" "$T/before"
 bash "$ROOT/link.sh" "$T/config" > "$T/repeat-output"
 check 'installer remains idempotent' cmp "$T/before" "$T/config/settings.json"
@@ -48,24 +49,26 @@ check 'missing shared skill skipped' test ! -e "$T/shared/skills/herdr"
 
 # Preserve fail-closed handling of settings conflicts and invalid input.
 mkdir "$T/conflict" "$T/invalid"
-printf '%s\n' '{"statusLine":{"type":"command","command":"my-statusline"}}' > "$T/conflict/settings.json"
+printf '%s\n' '{"enabledPlugins":{"ponytail@ponytail":false}}' > "$T/conflict/settings.json"
 printf '%s\n' 'not json' > "$T/invalid/settings.json"
 cp "$T/conflict/settings.json" "$T/conflict-before"
 cp "$T/invalid/settings.json" "$T/invalid-before"
 if bash "$ROOT/link.sh" "$T/conflict" "$T/invalid" > "$T/conflict-output"; then echo 'FAIL invalid/conflicting settings accepted' >&2; exit 1; fi
-check 'custom statusline unchanged' cmp "$T/conflict-before" "$T/conflict/settings.json"
+check 'conflicting settings unchanged' cmp "$T/conflict-before" "$T/conflict/settings.json"
 check 'invalid settings unchanged' cmp "$T/invalid-before" "$T/invalid/settings.json"
-check 'conflicting profile not linked' test ! -e "$T/conflict/workflow"
-check 'invalid profile not linked' test ! -e "$T/invalid/workflow"
+check 'conflicting profile not linked' test ! -e "$T/conflict/CLAUDE.md"
+check 'invalid profile not linked' test ! -e "$T/invalid/CLAUDE.md"
 
 # Retired /work links whose source is gone are removed; unrelated links stay.
 mkdir -p "$T/retired/skills" "$T/retired/agents"
 ln -s "$ROOT/skills/work" "$T/retired/skills/work"
 ln -s "$ROOT/agents/wf-builder.md" "$T/retired/agents/wf-builder.md"
 ln -s /nonexistent/elsewhere "$T/retired/skills/other"
+ln -s "$ROOT/workflow" "$T/retired/workflow"
 bash "$ROOT/link.sh" "$T/retired" > /dev/null
 check 'retired skill link removed' test ! -L "$T/retired/skills/work"
 check 'retired agent link removed' test ! -L "$T/retired/agents/wf-builder.md"
+check 'retired workflow link removed' test ! -L "$T/retired/workflow"
 check 'unrelated dangling link kept' test -L "$T/retired/skills/other"
 check 'new agents linked' test -e "$T/retired/agents/planner.md"
 
