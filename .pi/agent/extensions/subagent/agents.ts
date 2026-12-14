@@ -12,6 +12,7 @@ export interface AgentConfig {
 	name: string;
 	description: string;
 	tools?: string[];
+	excludeTools?: string[];
 	model?: string;
 	systemPrompt: string;
 	source: "user" | "project";
@@ -36,6 +37,8 @@ type AgentFrontmatter = {
 	description?: unknown;
 	tools?: unknown;
 	model?: unknown;
+	effort?: unknown;
+	disallowedTools?: unknown;
 	mode?: unknown;
 };
 
@@ -58,6 +61,40 @@ function parseToolList(value: unknown): string[] | undefined {
 		.map((t) => t.trim())
 		.filter(Boolean);
 	return tools.length > 0 ? tools : undefined;
+}
+
+// Claude Code tool names -> pi tool names. Unknown names are dropped.
+const CLAUDE_TOOL_MAP: Record<string, string> = {
+	Read: "read",
+	Bash: "bash",
+	Edit: "edit",
+	MultiEdit: "edit",
+	Write: "write",
+	Grep: "grep",
+	Glob: "find",
+	LS: "ls",
+	WebSearch: "web_search",
+	Agent: "subagent",
+	Task: "subagent",
+};
+
+function mapToolList(value: unknown, failClosed = false): string[] | undefined {
+	const source = parseToolList(value) ?? [];
+	const mapped = source
+		.map((t) => CLAUDE_TOOL_MAP[t] ?? (/^[A-Z]/.test(t) ? undefined : t))
+		.filter((t): t is string => !!t);
+	const unique = [...new Set(mapped)];
+	// Allowlist fails closed: a non-empty source that maps to nothing stays [] (no tools), not undefined (all tools).
+	return unique.length > 0 || (failClosed && source.length > 0) ? unique : undefined;
+}
+
+/** `/` keeps as-is, `inherit` means no model, bare names go to claude-code, plus `:effort`. */
+function mapModel(model: unknown, effort: unknown): string | undefined {
+	if (typeof model !== "string" || !model.trim() || model.trim() === "inherit") return undefined;
+	const m = model.trim();
+	if (m.includes("/")) return m;
+	const e = typeof effort === "string" ? effort.trim() : "";
+	return `claude-code/${m}${e && !m.includes(":") ? `:${e}` : ""}`;
 }
 
 function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig[] {
@@ -97,8 +134,9 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		agents.push({
 			name: frontmatter.name,
 			description: frontmatter.description,
-			tools: parseToolList(frontmatter.tools),
-			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
+			tools: mapToolList(frontmatter.tools, true),
+			excludeTools: mapToolList(frontmatter.disallowedTools),
+			model: mapModel(frontmatter.model, frontmatter.effort),
 			systemPrompt: body,
 			source,
 			filePath,

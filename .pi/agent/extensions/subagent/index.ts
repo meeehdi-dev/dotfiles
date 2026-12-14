@@ -444,7 +444,12 @@ async function runSingleAgent(
 	if (inheritsDispatchConfig && dispatchDefaults.thinkingLevel) {
 		args.push("--thinking", dispatchDefaults.thinkingLevel);
 	}
-	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+	if (agent.tools?.length) args.push("--tools", agent.tools.join(","));
+	else if (agent.tools) args.push("--no-tools"); // empty allowlist fails closed
+	// Child runs with -p (no UI): questionnaire would throw, so exclude it unless explicitly allowed.
+	const excluded = new Set(agent.excludeTools ?? []);
+	if (!agent.tools?.includes("questionnaire")) excluded.add("questionnaire");
+	if (excluded.size > 0) args.push("--exclude-tools", [...excluded].join(","));
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;

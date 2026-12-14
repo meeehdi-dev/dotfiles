@@ -1,7 +1,7 @@
 ---
 name: planner
 description: Turns a request (plus any explorer findings) into a short, buildable plan with slices, dependencies, and checks. Read-only; returns the plan as text.
-disallowedTools: Edit, NotebookEdit, Agent
+disallowedTools: Edit, Write, NotebookEdit, Agent
 model: opus
 effort: high
 skills:

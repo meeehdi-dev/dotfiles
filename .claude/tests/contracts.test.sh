@@ -11,7 +11,7 @@ for entry in explorer:sonnet:medium planner:opus:high builder:sonnet:high review
   check "$agent effort" grep -qx "effort: $effort" "$ROOT/agents/$agent.md"
 done
 for agent in explorer planner reviewer; do
-  check "$agent read-only" grep -qx 'disallowedTools: Edit, NotebookEdit, Agent' "$ROOT/agents/$agent.md"
+  check "$agent read-only" grep -qx 'disallowedTools: Edit, Write, NotebookEdit, Agent' "$ROOT/agents/$agent.md"
 done
 check 'no auto-chaining' grep -q "don't chain plan → build → review automatically" "$ROOT/CLAUDE.md"
 if grep -En '/work|wf-|workflow phase|rules\.md' "$ROOT/CLAUDE.md" "$ROOT"/agents/*.md; then
@@ -78,4 +78,8 @@ ln -s "$ROOT/rules/agents.md" "$T/rules-old/rules/agents.md"
 bash "$ROOT/link.sh" "$T/rules-old" > /dev/null
 check 'retired rules link removed' test ! -L "$T/rules-old/rules/agents.md"
 check 'pi AGENTS.md links CLAUDE.md' test "$(readlink "$ROOT/../.pi/agent/AGENTS.md")" = ../../.claude/CLAUDE.md
+for agent in builder explorer planner reviewer; do
+  check "pi $agent agent symlinks Claude file" test "$(readlink "$ROOT/../.pi/agent/agents/$agent.md")" = "../../../.claude/agents/$agent.md"
+  check "pi $agent agent resolves" test "$(cd -P "$ROOT/../.pi/agent/agents" && readlink -f $agent.md)" = "$(cd -P "$ROOT/agents" && pwd)/$agent.md"
+done
 echo 'all contracts passed'

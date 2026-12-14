@@ -218,3 +218,64 @@ test("loadAgentsFromDir skips mode: primary agents, keeps subagent and no-mode o
   const names = loadAgentsFromDir(dir, "user").map((a) => a.name).sort();
   assert.deepEqual([...names], ["plain", "sub"]);
 });
+
+test("Claude Code frontmatter: model/effort, tools, disallowedTools, symlinks", async (t) => {
+  const src = readFileSync(new URL("../subagent/agents.ts", import.meta.url), "utf8");
+  const code = src.slice(src.indexOf("function parseToolList("), src.indexOf("function isDirectory("));
+  const { parseFrontmatter } = await import(pathToFileURL(join(piRoot, "dist/index.js")));
+  const loadAgentsFromDir = runInNewContext(stripTypeScriptTypes(code) + "\nloadAgentsFromDir;", { fs, path: { join }, parseFrontmatter });
+  const dir = mkdtempSync(join(tmpdir(), "agents-cc-"));
+  const real = mkdtempSync(join(tmpdir(), "agents-cc-real-"));
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(real, { recursive: true, force: true }); });
+  const write = (name, fm, where = dir) => writeFileSync(join(where, `${name}.md`), `---\nname: ${name}\ndescription: d\n${fm}\n---\nbody\n`);
+  write("a", "model: opus\neffort: high");
+  write("b", "model: sonnet:low\neffort: high");
+  write("c", "model: inherit\neffort: high");
+  write("d", "model: openai/gpt-5");
+  write("e", "effort: high");
+  write("f", "tools: Read, Grep, Glob, NotebookEdit, WebFetch, Task, bash\ndisallowedTools:\n  - Write\n  - MultiEdit\n  - NotebookEdit");
+  write("g", "tools: questionnaire");
+  write("i", "tools: NotebookEdit, WebFetch");
+  write("h", "disallowedTools: mcp__x, NotebookEdit");
+  write("linked", "model: haiku", real);
+  symlinkSync(join(real, "linked.md"), join(dir, "linked.md"));
+  const by = Object.fromEntries(loadAgentsFromDir(dir, "user").map((x) => [x.name, x]));
+  assert.equal(by.a.model, "claude-code/opus:high");
+  assert.equal(by.b.model, "claude-code/sonnet:low");
+  assert.equal(by.c.model, undefined);
+  assert.equal(by.d.model, "openai/gpt-5");
+  assert.equal(by.e.model, undefined);
+  assert.deepEqual([...by.f.tools], ["read", "grep", "find", "subagent", "bash"]);
+  assert.deepEqual([...by.f.excludeTools], ["write", "edit"]);
+  assert.deepEqual([...by.g.tools], ["questionnaire"]);
+  assert.deepEqual([...by.h.excludeTools], ["mcp__x"]);
+  assert.deepEqual([...by.i.tools], []);
+  assert.equal(by.linked.model, "claude-code/haiku");
+});
+
+test("subagent passes --exclude-tools", async () => {
+  await runSingleAgent(
+    { model: "m" },
+    { cwd: "/tmp", agent: { name: "x", source: "user", excludeTools: ["write", "edit"], systemPrompt: "" } },
+    "x", "task", undefined, undefined, undefined,
+    (results) => ({ mode: "single", results }),
+  );
+  assert.equal(args[args.indexOf("--exclude-tools") + 1], "write,edit,questionnaire");
+
+  await runSingleAgent(
+    { model: "m" },
+    { cwd: "/tmp", agent: { name: "x", source: "user", tools: ["questionnaire"], excludeTools: ["write"], systemPrompt: "" } },
+    "x", "task", undefined, undefined, undefined,
+    (results) => ({ mode: "single", results }),
+  );
+  assert.equal(args[args.indexOf("--exclude-tools") + 1], "write");
+
+  await runSingleAgent(
+    { model: "m" },
+    { cwd: "/tmp", agent: { name: "x", source: "user", tools: [], systemPrompt: "" } },
+    "x", "task", undefined, undefined, undefined,
+    (results) => ({ mode: "single", results }),
+  );
+  assert.ok(args.includes("--no-tools"));
+  assert.ok(!args.includes("--tools"));
+});

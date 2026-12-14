@@ -1,7 +1,7 @@
 ---
 name: explorer
 description: Read-only investigation. Finds where things live, how they connect, and why something breaks; reproduces bugs. Use before planning a fix or when the code location is unknown.
-disallowedTools: Edit, NotebookEdit, Agent
+disallowedTools: Edit, Write, NotebookEdit, Agent
 model: sonnet
 effort: medium
 ---
