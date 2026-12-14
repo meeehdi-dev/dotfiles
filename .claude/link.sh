@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the shared Claude setup into Claude config dirs. Idempotent: a second run changes nothing.
 # - Links CLAUDE.md, agents/*.md (relative
-#   links, like stow), plus skills/gh, herdr, cli-safety, godot from ~/.agents/skills (shared with pi). Never replaces a real file or folder, or a symlink pointing elsewhere (even dangling).
+#   links, like stow), plus skills/gh, cli-safety, godot from ~/.agents/skills (shared with pi). Never replaces a real file or folder, or a symlink pointing elsewhere (even dangling).
 # - Removes dangling symlinks in skills/, agents/, rules/ and the retired workflow/ link whose chain ends inside dotfiles.
 # - Merges the git-creds-check PreToolUse hook (Bash), the ponytail marketplace and enabledPlugins into settings.json with jq,
 #   removing only the exact obsolete phase-hook and statusLine registrations. Other keys are kept; writes only on change.
@@ -69,8 +69,8 @@ link() {
   ln -s "$(rel "$path" "$(cd "$dir" && pwd -P)")" "$dest" && echo "linked $dest" || status=1
 }
 
-# Skills pi reads from ~/.agents/skills (gh/herdr via `gh skill`; cli-safety/godot symlinked by hand from dotfiles/.agents/skills), shared with Claude by link.
-shared_skills="gh herdr cli-safety godot"
+# Skills pi reads from ~/.agents/skills (gh via `gh skill`; cli-safety/godot symlinked by hand from dotfiles/.agents/skills), shared with Claude by link.
+shared_skills="gh cli-safety godot"
 
 # Find stale links in every dir first: a chain can run through another config dir's link.
 stale_list=""
