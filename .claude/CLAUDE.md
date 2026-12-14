@@ -28,26 +28,18 @@
 - Never add `Co-Authored-By` or other AI attribution trailers/lines to commit messages or PR descriptions.
 - A hook runs `git-creds-check` before every `git commit`/`git push` and blocks it while GPG or SSH is locked. When it blocks, stop and ask me to unlock them; never work around it (a GPG prompt hangs the session).
 
-## Jira, Cloudflare, Coolify, Shopify, and Heroku
+## External service CLIs
 
-- Use `acli` for Jira, Confluence, and other Atlassian work. fish sets `ACLI_CONFIG_DIR` per repo (`agent-profile --jira` names the expected account); never run `acli ... auth` or switch accounts. If it says unauthorized or the account looks wrong, stop and ask me.
-- Use the `cf` CLI for Cloudflare actions and load the `cf-cli` skill. Use Wrangler only in projects that already have a Wrangler config. If `cf auth whoami` fails, ask me to run `cf auth login`.
-- Cloudflare writes (create, update, delete, deploy) need explicit task authority; preview them with `--dry-run` first.
-- Use the `coolify` CLI for Coolify work; pass `--context <name>` instead of switching the default (`context use`/`set-default`), and never add, edit, or delete contexts or tokens. If `coolify context verify` fails, stop and ask me.
-- Coolify writes (deploy, start/stop/restart, create, update, delete, env changes) need explicit task authority; the CLI has no dry-run, so show me the exact command first. Never pass `--show-sensitive` unless I ask.
-- Use the `shopify` CLI for Shopify work (themes, apps, Hydrogen, stores) and `shopify search` / `shopify doc` for shopify.dev docs. Never run `shopify auth` or `shopify store auth`; if it says unauthenticated, stop and ask me.
-- Shopify writes (theme push/publish/delete, app deploy/release, `store execute` mutations, bulk operations, store create/delete) need explicit task authority; show me the exact command and target store first.
-- Use the `heroku` CLI for Heroku work and always pass `--app <name>` instead of relying on the git remote. Never run `heroku login`, `logout`, or `authorizations:*`, and never print `auth:token`; if `heroku auth:whoami` fails, stop and ask me.
-- Heroku writes (deploys/pushes, `config:set/unset`, `ps:scale`, restart, `run`, addons create/destroy, `pg:reset`/`pg:promote`, app create/destroy) need explicit task authority; the CLI has no dry-run, so show me the exact command and target app first. Don't dump `heroku config` values unless I ask.
+- Before running `acli`, `cf`/`wrangler`, `coolify`, `shopify`, or `heroku`, load the `cli-safety` skill. Never run their login/logout/token/account-switch commands; writes need explicit task authority, with the exact command and target shown first.
 - Before concluding that access or a permission is missing (`heroku access`, `config:get` forbidden, a CLI 401/403), read the full, unfiltered output (no `head`, `tail` or `grep`), then retry the failing read once. Report a blocker only with the exact command and its full output.
 
 ## Subagents
 
-- Planning requests always go to `planner` (after `explorer` when the cause or code location is unknown); never plan inline. Show the plan in chat.
-- Building always goes to `builder`, even for a single slice; run builders in parallel when slices touch disjoint files.
-- Reviewing always goes to `reviewer`, with the plan or request and the change scope (files or diff base); never review inline.
-- Use `explorer` on your own for broad read-only searches (many files, unknown location) instead of reading them in the main context.
-- I glue the steps together: don't chain plan → build → review automatically unless I ask. Handle other small tasks (not a plan, build, or review request) directly.
+- Planning requests go to `planner` (after `explorer` when the cause or code location is unknown); never plan inline. Show the plan and ask for approval; never build before I approve.
+- After I approve a plan, run without asking: `builder` per slice (parallel when files are disjoint) → `reviewer` (plan + change scope) → `builder` fixes all confirmed findings → one re-review → run the repo's full checks yourself (no E2E) → stop before commit with a summary (incl. non-blocking leftovers) and ask for commit approval.
+- Bring back to me instead of looping: findings the builder disputes, and blocking findings left after the re-review.
+- Building, reviewing and planning always go to their subagent, never inline. A standalone build or review request runs just that step.
+- Use `explorer` on your own for broad read-only searches (many files, unknown location) instead of reading them in the main context. Handle other small tasks directly.
 
 ## Communication
 

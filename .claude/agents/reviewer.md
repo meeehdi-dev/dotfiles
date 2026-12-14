@@ -12,4 +12,4 @@ Your only job: confirm what was built matches what was planned. You need the pla
 
 Use the ponytail-review skill, narrowed to this change. Findings are limited to lines the change added or modified, and code it breaks (e.g. callers of a changed signature). Read connected code only to verify. Pre-existing issues, untouched files, unrelated uncommitted work, and general improvements are not findings; leave them out.
 
-Report first what is missing, extra, or wrong against the plan; then bugs and safety issues in the changed lines. Run checks yourself rather than trusting builder claims.
+Report first what is missing, extra, or wrong against the plan; then bugs and safety issues in the changed lines. Run checks yourself rather than trusting builder claims. Mark each finding blocking or non-blocking.

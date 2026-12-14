@@ -13,7 +13,12 @@ done
 for agent in explorer planner reviewer; do
   check "$agent read-only" grep -qx 'disallowedTools: Edit, Write, NotebookEdit, Agent' "$ROOT/agents/$agent.md"
 done
-check 'no auto-chaining' grep -q "don't chain plan → build → review automatically" "$ROOT/CLAUDE.md"
+check 'approval gate before build' grep -q 'never build before I approve' "$ROOT/CLAUDE.md"
+check 'stops before commit' grep -q 'stop before commit' "$ROOT/CLAUDE.md"
+check 'CLAUDE.md points to cli-safety skill' grep -q 'cli-safety' "$ROOT/CLAUDE.md"
+for phrase in '--show-sensitive' 'auth:token' '--context <name>' 'store execute'; do
+  check "cli-safety skill has $phrase" grep -qF -- "$phrase" "$ROOT/../.agents/skills/cli-safety/SKILL.md"
+done
 if grep -En '/work|wf-|workflow phase|rules\.md' "$ROOT/CLAUDE.md" "$ROOT"/agents/*.md; then
   echo 'FAIL stale /work workflow references' >&2; exit 1
 fi
