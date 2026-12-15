@@ -1,4 +1,4 @@
-// Synced with upstream pi example (1.8.0); local patch: child session history (--session, session param, interrupted-call recovery, resume hints).
+// Synced with upstream pi example (1.8.0); local patch: thinking blocks in display items, no collapsed item limit, child session history (--session, session param, interrupted-call recovery, resume hints).
 /**
  * Subagent Tool - Delegate tasks to specialized agents
  *
@@ -38,7 +38,6 @@ import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
-const COLLAPSED_ITEM_COUNT = 10;
 const PER_TASK_OUTPUT_CAP = 50 * 1024;
 const TRUNCATION_NOTICE_RESERVE = 256;
 
@@ -246,7 +245,10 @@ function truncateModelOutput(output: string): string {
 	return body.content ? `${body.content}\n\n${notice}` : notice;
 }
 
-type DisplayItem = { type: "text"; text: string } | { type: "toolCall"; name: string; args: Record<string, any> };
+type DisplayItem =
+	| { type: "text"; text: string }
+	| { type: "thinking"; text: string }
+	| { type: "toolCall"; name: string; args: Record<string, any> };
 
 function getDisplayItems(messages: Message[]): DisplayItem[] {
 	const items: DisplayItem[] = [];
@@ -254,7 +256,9 @@ function getDisplayItems(messages: Message[]): DisplayItem[] {
 		if (msg.role === "assistant") {
 			for (const part of msg.content) {
 				if (part.type === "text") items.push({ type: "text", text: part.text });
-				else if (part.type === "toolCall") items.push({ type: "toolCall", name: part.name, args: part.arguments });
+				else if (part.type === "thinking") {
+					if (part.thinking.trim() && !part.redacted) items.push({ type: "thinking", text: part.thinking.trim() });
+				} else if (part.type === "toolCall") items.push({ type: "toolCall", name: part.name, args: part.arguments });
 			}
 		}
 	}
@@ -1116,15 +1120,15 @@ export default function (pi: ExtensionAPI) {
 
 			const mdTheme = getMarkdownTheme();
 
-			const renderDisplayItems = (items: DisplayItem[], limit?: number) => {
-				const toShow = limit ? items.slice(-limit) : items;
-				const skipped = limit && items.length > limit ? items.length - limit : 0;
+			const renderDisplayItems = (items: DisplayItem[]) => {
 				let text = "";
-				if (skipped > 0) text += theme.fg("muted", `... ${skipped} earlier items\n`);
-				for (const item of toShow) {
+				for (const item of items) {
 					if (item.type === "text") {
 						const preview = expanded ? item.text : item.text.split("\n").slice(0, 3).join("\n");
 						text += `${theme.fg("toolOutput", preview)}\n`;
+					} else if (item.type === "thinking") {
+						const preview = expanded ? item.text : item.text.split("\n").slice(0, 3).join("\n");
+						text += `${theme.italic(theme.fg("thinkingText", preview))}\n`;
 					} else {
 						text += `${theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme))}\n`;
 					}
@@ -1168,7 +1172,9 @@ export default function (pi: ExtensionAPI) {
 						container.addChild(new Text(theme.fg("muted", "(no output)"), 0, 0));
 					} else {
 						for (const item of displayItems) {
-							if (item.type === "toolCall")
+							if (item.type === "thinking")
+								container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
+							else if (item.type === "toolCall")
 								container.addChild(
 									new Text(
 										theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
@@ -1196,8 +1202,8 @@ export default function (pi: ExtensionAPI) {
 				if (isError && r.errorMessage) text += `\n${theme.fg("error", `Error: ${r.errorMessage}`)}`;
 				else if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
 				else {
-					text += `\n${renderDisplayItems(displayItems, COLLAPSED_ITEM_COUNT)}`;
-					if (displayItems.length > COLLAPSED_ITEM_COUNT) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
+					text += `\n${renderDisplayItems(displayItems)}`;
+					text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
 				}
 				const usageStr = formatUsageStats(r.usage, r.model);
 				if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
@@ -1270,7 +1276,9 @@ export default function (pi: ExtensionAPI) {
 
 						// Show tool calls
 						for (const item of displayItems) {
-							if (item.type === "toolCall") {
+							if (item.type === "thinking") {
+								container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
+							} else if (item.type === "toolCall") {
 								container.addChild(
 									new Text(
 										theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
@@ -1314,7 +1322,7 @@ export default function (pi: ExtensionAPI) {
 						const summary = failed ? getFailureSummary(r) : "(no output)";
 						text += `\n${theme.fg(failed ? "error" : "muted", summary)}`;
 					} else {
-						text += `\n${renderDisplayItems(displayItems, 5)}`;
+						text += `\n${renderDisplayItems(displayItems)}`;
 					}
 				}
 				const usageStr = formatUsageStats(aggregateUsage(details.results));
@@ -1365,7 +1373,9 @@ export default function (pi: ExtensionAPI) {
 
 						// Show tool calls
 						for (const item of displayItems) {
-							if (item.type === "toolCall") {
+							if (item.type === "thinking") {
+								container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
+							} else if (item.type === "toolCall") {
 								container.addChild(
 									new Text(
 										theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
@@ -1408,7 +1418,7 @@ export default function (pi: ExtensionAPI) {
 						else if (failed) summary = getFailureSummary(r);
 						text += `\n${theme.fg(failed ? "error" : "muted", summary)}`;
 					} else {
-						text += `\n${renderDisplayItems(displayItems, 5)}`;
+						text += `\n${renderDisplayItems(displayItems)}`;
 					}
 				}
 				if (!isRunning) {
