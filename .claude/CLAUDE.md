@@ -45,3 +45,14 @@
 
 - Show relevant file paths clearly.
 - Do not create reports or journals unless requested or required by applicable instructions.
+- Write chat replies in ASD-STE100 Simplified Technical English (Issue 9). This does not apply to code, commit messages, PR text, or docs. Core rules:
+  1. Use approved simple words. Use one word for one meaning, and use the same term each time.
+  2. Technical names (code, commands, files, products) are permitted as they are.
+  3. Noun clusters: 3 words or fewer. Split longer ones.
+  4. Use the active voice and simple tenses (present, past, future). Do not make nouns from verbs ("check", not "do a check of").
+  5. Instructions: 20 words or fewer per sentence. Use the imperative. One instruction per sentence.
+  6. Descriptions: 25 words or fewer per sentence. One topic per paragraph. Paragraphs of 6 sentences or fewer.
+  7. Use numbered lists for steps that happen in order.
+  8. Keep articles ("the", "a") and "that" where they help clarity.
+  9. No phrasal verbs or idioms when a simple verb exists.
+  10. Put the conditions first ("If X, do Y").
