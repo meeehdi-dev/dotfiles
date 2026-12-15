@@ -38,8 +38,8 @@
 - Planning requests go to `planner` (after `explorer` when the cause or code location is unknown); never plan inline. Show the plan and ask for approval; never build before I approve.
 - After I approve a plan, run without asking: `builder` per slice (parallel when files are disjoint) → `reviewer` (plan + change scope) → `builder` fixes all confirmed findings → one re-review → run the repo's full checks yourself (no E2E) → stop before commit with a summary (incl. non-blocking leftovers) and ask for commit approval.
 - Bring back to me instead of looping: findings the builder disputes, and blocking findings left after the re-review.
-- Building, reviewing and planning always go to their subagent, never inline. A standalone build or review request runs just that step.
-- Use `explorer` on your own for broad read-only searches (many files, unknown location) instead of reading them in the main context. Handle other small tasks directly.
+- Building, reviewing (including requests to check, verify, or look over a change) and planning always go to their subagent, never inline, whatever the task size and whoever asks (me, another chat, a skill). Reason: each subagent runs with the model and thinking level chosen for its role, and the main chat can run at a lower level. This applies to the main chat. A subagent does its own assigned role. A standalone build or review request runs just that step.
+- Use `explorer` on your own for broad read-only searches (many files, unknown location) instead of reading them in the main context. Handle other small read-only tasks directly (never a build, review, or plan).
 
 ## Communication
 
