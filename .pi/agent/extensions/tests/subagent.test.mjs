@@ -290,13 +290,14 @@ test("subagent background: chain rejected, result delivered once, blank id still
     else process.env.PI_CODING_AGENT_DIR = previous;
   });
   const sent = [];
+  const widgets = [];
   const runtime = createExtensionRuntime();
   runtime.sendMessage = (...a) => sent.push(a);
   const loaded = await loadExtensions([new URL("../subagent/index.ts", import.meta.url).pathname], dir, createEventBus(), runtime);
   assert.deepEqual(loaded.errors, []);
   const ext = loaded.extensions[0];
   const tool = ext.tools.get("subagent").definition;
-  const ctx = { cwd: dir, hasUI: true, ui: { setStatus() {} }, sessionManager: { getSessionFile: () => join(dir, "sessions", "p.jsonl") }, isProjectTrusted: () => true };
+  const ctx = { cwd: dir, hasUI: true, ui: { setStatus() {}, setWidget: (...a) => widgets.push(a) }, sessionManager: { getSessionFile: () => join(dir, "sessions", "p.jsonl") }, isProjectTrusted: () => true };
 
   const chain = await tool.execute("c0", { chain: [{ agent: "a", task: "t" }], background: true }, undefined, undefined, ctx);
   assert.match(chain.content[0].text, /not supported for chain/);
@@ -310,6 +311,24 @@ test("subagent background: chain rejected, result delivered once, blank id still
   assert.equal(sent[0][0].customType, "subagent-result");
   assert.match(sent[0][0].content, /Unknown agent/);
   assert.deepEqual(sent[0][1], { deliverAs: "followUp", triggerTurn: true });
+  assert.equal(sent[0][0].details.jobKey, "c1");
+  assert.deepEqual(widgets.at(-1), ["subagent", undefined]);
+
+  const renderer = ext.messageRenderers.get("subagent-result");
+  assert.ok(renderer);
+  const theme = { fg: (_c, t) => t, bg: (_c, t) => t, bold: (t) => t, italic: (t) => t, dim: (t) => t };
+  const opts = { expanded: false, outputPad: 1 };
+  const done = {
+    agent: "scout", agentSource: "user", task: "t", status: "completed", exitCode: 0, stderr: "",
+    messages: [{ role: "assistant", content: [{ type: "text", text: "all good" }] }],
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 1 },
+  };
+  const full = renderer({ customType: "subagent-result", content: "Background subagent job c1 finished:\n\nall good", details: { mode: "single", results: [done], isError: false, jobKey: "c1" } }, opts, theme).render(80).join("\n");
+  assert.match(full, /Background subagent job c1 finished/);
+  assert.match(full, /scout/);
+  assert.match(full, /✓/);
+  const fallback = renderer({ customType: "subagent-result", content: [{ type: "text", text: "Subagent job failed: boom" }], details: { mode: "single", results: [], isError: true, jobKey: "c1" } }, opts, theme).render(80).join("\n");
+  assert.equal((fallback.match(/Subagent job failed: boom/g) ?? []).length, 1);
 
   assert.equal(started.isError, undefined);
   assert.equal(started.details.isError, false);
@@ -342,13 +361,14 @@ test("subagent background: tool-call abort keeps the job, shutdown kills it and 
   writeFileSync(join(dir, "agents", "sleeper.md"), "---\nname: sleeper\ndescription: sleeps\n---\nsleep\n");
 
   const sent = [];
+  const widgets = [];
   const runtime = createExtensionRuntime();
   runtime.sendMessage = (...a) => sent.push(a);
   const loaded = await loadExtensions([new URL("../subagent/index.ts", import.meta.url).pathname], dir, createEventBus(), runtime);
   assert.deepEqual(loaded.errors, []);
   const ext = loaded.extensions[0];
   const tool = ext.tools.get("subagent").definition;
-  const ctx = { cwd: dir, hasUI: true, ui: { setStatus() {} }, sessionManager: { getSessionFile: () => join(dir, "sessions", "p.jsonl") }, isProjectTrusted: () => true };
+  const ctx = { cwd: dir, hasUI: true, ui: { setStatus() {}, setWidget: (...a) => widgets.push(a) }, sessionManager: { getSessionFile: () => join(dir, "sessions", "p.jsonl") }, isProjectTrusted: () => true };
 
   const abort = new AbortController();
   const started = await tool.execute("k1", { agent: "sleeper", task: "t", background: true }, abort.signal, undefined, ctx);
@@ -359,6 +379,11 @@ test("subagent background: tool-call abort keeps the job, shutdown kills it and 
   childPid = pid;
   const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   assert.ok(alive());
+  // the first progress update sets a summary line (exercises summarize)
+  await until(() => widgets.some((w) => Array.isArray(w[1])));
+  const line = widgets.find((w) => Array.isArray(w[1]));
+  assert.equal(line[0], "subagent");
+  assert.match(line[1][0], /^k1 sleeper ⏳ \d+ turns/);
 
   abort.abort();
   await new Promise((r) => setTimeout(r, 200));
@@ -367,6 +392,7 @@ test("subagent background: tool-call abort keeps the job, shutdown kills it and 
 
   const [shutdown] = ext.handlers.get("session_shutdown");
   shutdown({}, ctx);
+  assert.deepEqual(widgets.at(-1), ["subagent", undefined], "shutdown clears the widget");
   await until(() => !alive());
   assert.ok(!alive(), "shutdown must kill the job");
   await new Promise((r) => setTimeout(r, 100));

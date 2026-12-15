@@ -29,10 +29,11 @@ import {
 	getAgentDir,
 	getMarkdownTheme,
 	type JsonAgentSessionEvent,
+	type Theme,
 	truncateHead,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { Box, Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
 
@@ -172,6 +173,7 @@ interface SubagentDetails {
 	mode: "single" | "parallel" | "chain";
 	results: SingleResult[];
 	isError: boolean;
+	jobKey?: string;
 }
 
 function getFinalOutput(messages: Message[]): string {
@@ -673,14 +675,377 @@ const SubagentParams = Type.Object({
 	),
 });
 
+function renderSubagentResult(
+	result: { content: { type: string; text?: string }[]; details?: unknown },
+	expanded: boolean,
+	theme: Theme,
+) {
+	const details = result.details as SubagentDetails | undefined;
+	if (!details || details.results.length === 0) {
+		const text = result.content[0];
+		return new Text(text?.type === "text" ? (text.text ?? "") : "(no output)", 0, 0);
+	}
+
+	const mdTheme = getMarkdownTheme();
+
+	const renderDisplayItems = (items: DisplayItem[]) => {
+		let text = "";
+		for (const item of items) {
+			if (item.type === "text") {
+				const preview = expanded ? item.text : item.text.split("\n").slice(0, 3).join("\n");
+				text += `${theme.fg("toolOutput", preview)}\n`;
+			} else if (item.type === "thinking") {
+				const preview = expanded ? item.text : item.text.split("\n").slice(0, 3).join("\n");
+				text += `${theme.italic(theme.fg("thinkingText", preview))}\n`;
+			} else {
+				text += `${theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme))}\n`;
+			}
+		}
+		return text.trimEnd();
+	};
+
+	const resultIcon = (child: SingleResult): string => {
+		if (child.status === "pending" || child.status === "running") {
+			return theme.fg("warning", "⏳");
+		}
+		if (isFailedResult(child)) return theme.fg("error", "✗");
+		return theme.fg("success", "✓");
+	};
+
+	if (details.mode === "single" && details.results.length === 1) {
+		const r = details.results[0];
+		const isError = isFailedResult(r);
+		const isRunning = r.status === "pending" || r.status === "running";
+		const icon = resultIcon(r);
+		const displayItems = getDisplayItems(r.messages);
+		const finalOutput = getFinalOutput(r.messages);
+
+		if (expanded) {
+			const container = new Container();
+			let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
+			if (isRunning) header += ` ${theme.fg("warning", `[${r.status}]`)}`;
+			else if (isError) header += ` ${theme.fg("error", `[${r.stopReason ?? r.status}]`)}`;
+			container.addChild(new Text(header, 0, 0));
+			if (isError && r.errorMessage)
+				container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
+			if (r.terminationSignal)
+				container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
+			if (r.stderr.trim()) container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
+			container.addChild(new Spacer(1));
+			container.addChild(new Text(theme.fg("muted", "─── Task ───"), 0, 0));
+			container.addChild(new Text(theme.fg("dim", r.task), 0, 0));
+			container.addChild(new Spacer(1));
+			container.addChild(new Text(theme.fg("muted", "─── Output ───"), 0, 0));
+			if (displayItems.length === 0 && !finalOutput) {
+				container.addChild(new Text(theme.fg("muted", "(no output)"), 0, 0));
+			} else {
+				for (const item of displayItems) {
+					if (item.type === "thinking")
+						container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
+					else if (item.type === "toolCall")
+						container.addChild(
+							new Text(
+								theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
+								0,
+								0,
+							),
+						);
+				}
+				if (finalOutput) {
+					container.addChild(new Spacer(1));
+					container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
+				}
+			}
+			const usageStr = formatUsageStats(r.usage, r.model);
+			if (usageStr) {
+				container.addChild(new Spacer(1));
+				container.addChild(new Text(theme.fg("dim", usageStr), 0, 0));
+			}
+			return container;
+		}
+
+		let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
+		if (isRunning) text += ` ${theme.fg("warning", `[${r.status}]`)}`;
+		else if (isError) text += ` ${theme.fg("error", `[${r.stopReason ?? r.status}]`)}`;
+		if (isError && r.errorMessage) text += `\n${theme.fg("error", `Error: ${r.errorMessage}`)}`;
+		else if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
+		else {
+			text += `\n${renderDisplayItems(displayItems)}`;
+			text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
+		}
+		const usageStr = formatUsageStats(r.usage, r.model);
+		if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
+		return new Text(text, 0, 0);
+	}
+
+	const aggregateUsage = (results: SingleResult[]): UsageStats => {
+		const total: UsageStats = {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			cost: 0,
+			contextTokens: 0,
+			turns: 0,
+		};
+		for (const result of results) {
+			total.input += result.usage.input;
+			total.output += result.usage.output;
+			total.cacheRead += result.usage.cacheRead;
+			total.cacheWrite += result.usage.cacheWrite;
+			total.cost += result.usage.cost;
+			total.turns += result.usage.turns;
+		}
+		return total;
+	};
+
+	if (details.mode === "chain") {
+		const successCount = details.results.filter((result) => result.status === "completed").length;
+		const hasActive = details.results.some(
+			(result) => result.status === "pending" || result.status === "running",
+		);
+		let icon = theme.fg("error", "✗");
+		if (hasActive) icon = theme.fg("warning", "⏳");
+		else if (successCount === details.results.length) icon = theme.fg("success", "✓");
+
+		if (expanded) {
+			const container = new Container();
+			container.addChild(
+				new Text(
+					icon +
+						" " +
+						theme.fg("toolTitle", theme.bold("chain ")) +
+						theme.fg("accent", `${successCount}/${details.results.length} steps`),
+					0,
+					0,
+				),
+			);
+
+			for (const r of details.results) {
+				const rIcon = resultIcon(r);
+				const displayItems = getDisplayItems(r.messages);
+				const finalOutput = getFinalOutput(r.messages);
+
+				container.addChild(new Spacer(1));
+				container.addChild(
+					new Text(
+						`${theme.fg("muted", `─── Step ${r.step}: `) + theme.fg("accent", r.agent)} ${rIcon}`,
+						0,
+						0,
+					),
+				);
+				container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
+				if (isFailedResult(r) && r.errorMessage)
+					container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
+				if (r.terminationSignal)
+					container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
+				if (r.stderr.trim())
+					container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
+
+				// Show tool calls
+				for (const item of displayItems) {
+					if (item.type === "thinking") {
+						container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
+					} else if (item.type === "toolCall") {
+						container.addChild(
+							new Text(
+								theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
+								0,
+								0,
+							),
+						);
+					}
+				}
+
+				// Show final output as markdown
+				if (finalOutput) {
+					container.addChild(new Spacer(1));
+					container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
+				}
+
+				const stepUsage = formatUsageStats(r.usage, r.model);
+				if (stepUsage) container.addChild(new Text(theme.fg("dim", stepUsage), 0, 0));
+			}
+
+			const usageStr = formatUsageStats(aggregateUsage(details.results));
+			if (usageStr) {
+				container.addChild(new Spacer(1));
+				container.addChild(new Text(theme.fg("dim", `Total: ${usageStr}`), 0, 0));
+			}
+			return container;
+		}
+
+		// Collapsed view
+		let text =
+			icon +
+			" " +
+			theme.fg("toolTitle", theme.bold("chain ")) +
+			theme.fg("accent", `${successCount}/${details.results.length} steps`);
+		for (const r of details.results) {
+			const rIcon = resultIcon(r);
+			const displayItems = getDisplayItems(r.messages);
+			text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}`;
+			if (displayItems.length === 0) {
+				const failed = isFailedResult(r);
+				const summary = failed ? getFailureSummary(r) : "(no output)";
+				text += `\n${theme.fg(failed ? "error" : "muted", summary)}`;
+			} else {
+				text += `\n${renderDisplayItems(displayItems)}`;
+			}
+		}
+		const usageStr = formatUsageStats(aggregateUsage(details.results));
+		if (usageStr) text += `\n\n${theme.fg("dim", `Total: ${usageStr}`)}`;
+		text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
+		return new Text(text, 0, 0);
+	}
+
+	if (details.mode === "parallel") {
+		const running = details.results.filter((result) => result.status === "running").length;
+		const pending = details.results.filter((result) => result.status === "pending").length;
+		const successCount = details.results.filter((result) => result.status === "completed").length;
+		const failCount = details.results.filter(isFailedResult).length;
+		const isRunning = running > 0 || pending > 0;
+		let icon = theme.fg("success", "✓");
+		if (isRunning) icon = theme.fg("warning", "⏳");
+		else if (failCount > 0) icon = theme.fg("warning", "◐");
+		const status = isRunning
+			? `${successCount + failCount}/${details.results.length} done, ${running} running, ${pending} pending`
+			: `${successCount}/${details.results.length} tasks`;
+
+		if (expanded && !isRunning) {
+			const container = new Container();
+			container.addChild(
+				new Text(
+					`${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`,
+					0,
+					0,
+				),
+			);
+
+			for (const r of details.results) {
+				const rIcon = resultIcon(r);
+				const displayItems = getDisplayItems(r.messages);
+				const finalOutput = getFinalOutput(r.messages);
+
+				container.addChild(new Spacer(1));
+				container.addChild(
+					new Text(`${theme.fg("muted", "─── ") + theme.fg("accent", r.agent)} ${rIcon}`, 0, 0),
+				);
+				container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
+				if (isFailedResult(r) && r.errorMessage)
+					container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
+				if (r.terminationSignal)
+					container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
+				if (r.stderr.trim())
+					container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
+
+				// Show tool calls
+				for (const item of displayItems) {
+					if (item.type === "thinking") {
+						container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
+					} else if (item.type === "toolCall") {
+						container.addChild(
+							new Text(
+								theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
+								0,
+								0,
+							),
+						);
+					}
+				}
+
+				// Show final output as markdown
+				if (finalOutput) {
+					container.addChild(new Spacer(1));
+					container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
+				}
+
+				const taskUsage = formatUsageStats(r.usage, r.model);
+				if (taskUsage) container.addChild(new Text(theme.fg("dim", taskUsage), 0, 0));
+			}
+
+			const usageStr = formatUsageStats(aggregateUsage(details.results));
+			if (usageStr) {
+				container.addChild(new Spacer(1));
+				container.addChild(new Text(theme.fg("dim", `Total: ${usageStr}`), 0, 0));
+			}
+			return container;
+		}
+
+		// Collapsed view (or still running)
+		let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`;
+		for (const r of details.results) {
+			const rIcon = resultIcon(r);
+			const displayItems = getDisplayItems(r.messages);
+			text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;
+			if (displayItems.length === 0) {
+				const failed = isFailedResult(r);
+				let summary = "(no output)";
+				if (r.status === "pending") summary = "(pending...)";
+				else if (r.status === "running") summary = "(running...)";
+				else if (failed) summary = getFailureSummary(r);
+				text += `\n${theme.fg(failed ? "error" : "muted", summary)}`;
+			} else {
+				text += `\n${renderDisplayItems(displayItems)}`;
+			}
+		}
+		if (!isRunning) {
+			const usageStr = formatUsageStats(aggregateUsage(details.results));
+			if (usageStr) text += `\n\n${theme.fg("dim", `Total: ${usageStr}`)}`;
+		}
+		if (!expanded) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
+		return new Text(text, 0, 0);
+	}
+
+	const text = result.content[0];
+	return new Text(text?.type === "text" ? (text.text ?? "") : "(no output)", 0, 0);
+}
+
 export default function (pi: ExtensionAPI) {
 	const jobs = new Map<string, AbortController>();
 	let closed = false;
 	let jobSeq = 0;
+	const jobLines = new Map<string, string>();
+	let widgetCtx: { ui: { setWidget(k: string, l: string[] | undefined): void } } | undefined;
+	const renderWidget = () => {
+		try {
+			widgetCtx?.ui.setWidget("subagent", jobLines.size ? [...jobLines.values()] : undefined);
+		} catch {
+			/* stale ctx after shutdown */
+		}
+	};
+	const summarize = (key: string, results: SingleResult[]): string => {
+		if (results.length !== 1) {
+			const done = results.filter((r) => r.status !== "pending" && r.status !== "running").length;
+			return `${key} parallel ${done}/${results.length} done`;
+		}
+		const r = results[0];
+		const last = getDisplayItems(r.messages).at(-1);
+		const tail = last?.type === "toolCall" ? ` → ${formatToolCall(last.name, last.args, (_c, t) => t)}` : "";
+		return `${key} ${r.agent} ⏳ ${r.usage.turns} turns${tail}`.slice(0, 100);
+	};
+	pi.registerMessageRenderer<SubagentDetails>("subagent-result", (m, { expanded, outputPad }, theme) => {
+		const text =
+			typeof m.content === "string"
+				? m.content
+				: m.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+		const hasResults = (m.details?.results.length ?? 0) > 0;
+		const body = renderSubagentResult({ content: [{ type: "text", text }], details: m.details }, expanded, theme);
+		const box = new Box(outputPad, 0);
+		if (!hasResults) {
+			box.addChild(body);
+			return box;
+		}
+		box.addChild(new Text(theme.fg("muted", text.split("\n")[0]), 0, 0));
+		box.addChild(body);
+		return box;
+	});
 	pi.on("session_shutdown", () => {
 		closed = true;
 		for (const c of jobs.values()) c.abort();
 		jobs.clear();
+		jobLines.clear();
+		renderWidget();
 	});
 
 	// Tool execute results cannot set runtime error state directly, so patch it through the result hook.
@@ -907,7 +1272,16 @@ export default function (pi: ExtensionAPI) {
 					}
 				};
 				updateStatus();
-				run(ac.signal, undefined)
+				widgetCtx = ctx;
+				let lastUpd = 0;
+				const bgUpdate: OnUpdateCallback = (p) => {
+					const now = Date.now();
+					if (closed || !jobs.has(key) || now - lastUpd < 1000 || !p.details) return;
+					lastUpd = now;
+					jobLines.set(key, summarize(key, p.details.results));
+					renderWidget();
+				};
+				run(ac.signal, bgUpdate)
 					.catch((e): Out => ({
 						content: [{ type: "text", text: `Subagent job failed: ${e}` }],
 						details: makeDetails(hasTasks ? "parallel" : "single", true)([]),
@@ -916,12 +1290,14 @@ export default function (pi: ExtensionAPI) {
 						if (closed) return;
 						jobs.delete(key);
 						updateStatus();
+						jobLines.delete(key);
+						renderWidget();
 						try {
 							pi.sendMessage(
 								{
 									customType: "subagent-result",
 									display: true,
-									details: r.details,
+									details: { ...r.details, jobKey: key },
 									content: `Background subagent job ${key} finished${r.details.isError ? " with errors" : ""}:\n\n${r.content.map((c) => c.text).join("\n")}`,
 								},
 								{ deliverAs: "followUp", triggerTurn: true },
@@ -1194,325 +1570,7 @@ export default function (pi: ExtensionAPI) {
 		},
 
 		renderResult(result, { expanded }, theme, _context) {
-			const details = result.details as SubagentDetails | undefined;
-			if (!details || details.results.length === 0) {
-				const text = result.content[0];
-				return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
-			}
-
-			const mdTheme = getMarkdownTheme();
-
-			const renderDisplayItems = (items: DisplayItem[]) => {
-				let text = "";
-				for (const item of items) {
-					if (item.type === "text") {
-						const preview = expanded ? item.text : item.text.split("\n").slice(0, 3).join("\n");
-						text += `${theme.fg("toolOutput", preview)}\n`;
-					} else if (item.type === "thinking") {
-						const preview = expanded ? item.text : item.text.split("\n").slice(0, 3).join("\n");
-						text += `${theme.italic(theme.fg("thinkingText", preview))}\n`;
-					} else {
-						text += `${theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme))}\n`;
-					}
-				}
-				return text.trimEnd();
-			};
-
-			const resultIcon = (child: SingleResult): string => {
-				if (child.status === "pending" || child.status === "running") {
-					return theme.fg("warning", "⏳");
-				}
-				if (isFailedResult(child)) return theme.fg("error", "✗");
-				return theme.fg("success", "✓");
-			};
-
-			if (details.mode === "single" && details.results.length === 1) {
-				const r = details.results[0];
-				const isError = isFailedResult(r);
-				const isRunning = r.status === "pending" || r.status === "running";
-				const icon = resultIcon(r);
-				const displayItems = getDisplayItems(r.messages);
-				const finalOutput = getFinalOutput(r.messages);
-
-				if (expanded) {
-					const container = new Container();
-					let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
-					if (isRunning) header += ` ${theme.fg("warning", `[${r.status}]`)}`;
-					else if (isError) header += ` ${theme.fg("error", `[${r.stopReason ?? r.status}]`)}`;
-					container.addChild(new Text(header, 0, 0));
-					if (isError && r.errorMessage)
-						container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
-					if (r.terminationSignal)
-						container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
-					if (r.stderr.trim()) container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
-					container.addChild(new Spacer(1));
-					container.addChild(new Text(theme.fg("muted", "─── Task ───"), 0, 0));
-					container.addChild(new Text(theme.fg("dim", r.task), 0, 0));
-					container.addChild(new Spacer(1));
-					container.addChild(new Text(theme.fg("muted", "─── Output ───"), 0, 0));
-					if (displayItems.length === 0 && !finalOutput) {
-						container.addChild(new Text(theme.fg("muted", "(no output)"), 0, 0));
-					} else {
-						for (const item of displayItems) {
-							if (item.type === "thinking")
-								container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
-							else if (item.type === "toolCall")
-								container.addChild(
-									new Text(
-										theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
-										0,
-										0,
-									),
-								);
-						}
-						if (finalOutput) {
-							container.addChild(new Spacer(1));
-							container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
-						}
-					}
-					const usageStr = formatUsageStats(r.usage, r.model);
-					if (usageStr) {
-						container.addChild(new Spacer(1));
-						container.addChild(new Text(theme.fg("dim", usageStr), 0, 0));
-					}
-					return container;
-				}
-
-				let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
-				if (isRunning) text += ` ${theme.fg("warning", `[${r.status}]`)}`;
-				else if (isError) text += ` ${theme.fg("error", `[${r.stopReason ?? r.status}]`)}`;
-				if (isError && r.errorMessage) text += `\n${theme.fg("error", `Error: ${r.errorMessage}`)}`;
-				else if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
-				else {
-					text += `\n${renderDisplayItems(displayItems)}`;
-					text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
-				}
-				const usageStr = formatUsageStats(r.usage, r.model);
-				if (usageStr) text += `\n${theme.fg("dim", usageStr)}`;
-				return new Text(text, 0, 0);
-			}
-
-			const aggregateUsage = (results: SingleResult[]): UsageStats => {
-				const total: UsageStats = {
-					input: 0,
-					output: 0,
-					cacheRead: 0,
-					cacheWrite: 0,
-					cost: 0,
-					contextTokens: 0,
-					turns: 0,
-				};
-				for (const result of results) {
-					total.input += result.usage.input;
-					total.output += result.usage.output;
-					total.cacheRead += result.usage.cacheRead;
-					total.cacheWrite += result.usage.cacheWrite;
-					total.cost += result.usage.cost;
-					total.turns += result.usage.turns;
-				}
-				return total;
-			};
-
-			if (details.mode === "chain") {
-				const successCount = details.results.filter((result) => result.status === "completed").length;
-				const hasActive = details.results.some(
-					(result) => result.status === "pending" || result.status === "running",
-				);
-				let icon = theme.fg("error", "✗");
-				if (hasActive) icon = theme.fg("warning", "⏳");
-				else if (successCount === details.results.length) icon = theme.fg("success", "✓");
-
-				if (expanded) {
-					const container = new Container();
-					container.addChild(
-						new Text(
-							icon +
-								" " +
-								theme.fg("toolTitle", theme.bold("chain ")) +
-								theme.fg("accent", `${successCount}/${details.results.length} steps`),
-							0,
-							0,
-						),
-					);
-
-					for (const r of details.results) {
-						const rIcon = resultIcon(r);
-						const displayItems = getDisplayItems(r.messages);
-						const finalOutput = getFinalOutput(r.messages);
-
-						container.addChild(new Spacer(1));
-						container.addChild(
-							new Text(
-								`${theme.fg("muted", `─── Step ${r.step}: `) + theme.fg("accent", r.agent)} ${rIcon}`,
-								0,
-								0,
-							),
-						);
-						container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
-						if (isFailedResult(r) && r.errorMessage)
-							container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
-						if (r.terminationSignal)
-							container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
-						if (r.stderr.trim())
-							container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
-
-						// Show tool calls
-						for (const item of displayItems) {
-							if (item.type === "thinking") {
-								container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
-							} else if (item.type === "toolCall") {
-								container.addChild(
-									new Text(
-										theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
-										0,
-										0,
-									),
-								);
-							}
-						}
-
-						// Show final output as markdown
-						if (finalOutput) {
-							container.addChild(new Spacer(1));
-							container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
-						}
-
-						const stepUsage = formatUsageStats(r.usage, r.model);
-						if (stepUsage) container.addChild(new Text(theme.fg("dim", stepUsage), 0, 0));
-					}
-
-					const usageStr = formatUsageStats(aggregateUsage(details.results));
-					if (usageStr) {
-						container.addChild(new Spacer(1));
-						container.addChild(new Text(theme.fg("dim", `Total: ${usageStr}`), 0, 0));
-					}
-					return container;
-				}
-
-				// Collapsed view
-				let text =
-					icon +
-					" " +
-					theme.fg("toolTitle", theme.bold("chain ")) +
-					theme.fg("accent", `${successCount}/${details.results.length} steps`);
-				for (const r of details.results) {
-					const rIcon = resultIcon(r);
-					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}`;
-					if (displayItems.length === 0) {
-						const failed = isFailedResult(r);
-						const summary = failed ? getFailureSummary(r) : "(no output)";
-						text += `\n${theme.fg(failed ? "error" : "muted", summary)}`;
-					} else {
-						text += `\n${renderDisplayItems(displayItems)}`;
-					}
-				}
-				const usageStr = formatUsageStats(aggregateUsage(details.results));
-				if (usageStr) text += `\n\n${theme.fg("dim", `Total: ${usageStr}`)}`;
-				text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
-				return new Text(text, 0, 0);
-			}
-
-			if (details.mode === "parallel") {
-				const running = details.results.filter((result) => result.status === "running").length;
-				const pending = details.results.filter((result) => result.status === "pending").length;
-				const successCount = details.results.filter((result) => result.status === "completed").length;
-				const failCount = details.results.filter(isFailedResult).length;
-				const isRunning = running > 0 || pending > 0;
-				let icon = theme.fg("success", "✓");
-				if (isRunning) icon = theme.fg("warning", "⏳");
-				else if (failCount > 0) icon = theme.fg("warning", "◐");
-				const status = isRunning
-					? `${successCount + failCount}/${details.results.length} done, ${running} running, ${pending} pending`
-					: `${successCount}/${details.results.length} tasks`;
-
-				if (expanded && !isRunning) {
-					const container = new Container();
-					container.addChild(
-						new Text(
-							`${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`,
-							0,
-							0,
-						),
-					);
-
-					for (const r of details.results) {
-						const rIcon = resultIcon(r);
-						const displayItems = getDisplayItems(r.messages);
-						const finalOutput = getFinalOutput(r.messages);
-
-						container.addChild(new Spacer(1));
-						container.addChild(
-							new Text(`${theme.fg("muted", "─── ") + theme.fg("accent", r.agent)} ${rIcon}`, 0, 0),
-						);
-						container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
-						if (isFailedResult(r) && r.errorMessage)
-							container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
-						if (r.terminationSignal)
-							container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
-						if (r.stderr.trim())
-							container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
-
-						// Show tool calls
-						for (const item of displayItems) {
-							if (item.type === "thinking") {
-								container.addChild(new Text(theme.italic(theme.fg("thinkingText", item.text)), 0, 0));
-							} else if (item.type === "toolCall") {
-								container.addChild(
-									new Text(
-										theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)),
-										0,
-										0,
-									),
-								);
-							}
-						}
-
-						// Show final output as markdown
-						if (finalOutput) {
-							container.addChild(new Spacer(1));
-							container.addChild(new Markdown(finalOutput.trim(), 0, 0, mdTheme));
-						}
-
-						const taskUsage = formatUsageStats(r.usage, r.model);
-						if (taskUsage) container.addChild(new Text(theme.fg("dim", taskUsage), 0, 0));
-					}
-
-					const usageStr = formatUsageStats(aggregateUsage(details.results));
-					if (usageStr) {
-						container.addChild(new Spacer(1));
-						container.addChild(new Text(theme.fg("dim", `Total: ${usageStr}`), 0, 0));
-					}
-					return container;
-				}
-
-				// Collapsed view (or still running)
-				let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`;
-				for (const r of details.results) {
-					const rIcon = resultIcon(r);
-					const displayItems = getDisplayItems(r.messages);
-					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;
-					if (displayItems.length === 0) {
-						const failed = isFailedResult(r);
-						let summary = "(no output)";
-						if (r.status === "pending") summary = "(pending...)";
-						else if (r.status === "running") summary = "(running...)";
-						else if (failed) summary = getFailureSummary(r);
-						text += `\n${theme.fg(failed ? "error" : "muted", summary)}`;
-					} else {
-						text += `\n${renderDisplayItems(displayItems)}`;
-					}
-				}
-				if (!isRunning) {
-					const usageStr = formatUsageStats(aggregateUsage(details.results));
-					if (usageStr) text += `\n\n${theme.fg("dim", `Total: ${usageStr}`)}`;
-				}
-				if (!expanded) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
-				return new Text(text, 0, 0);
-			}
-
-			const text = result.content[0];
-			return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
+			return renderSubagentResult(result, expanded, theme);
 		},
 	});
 }
