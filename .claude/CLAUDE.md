@@ -3,7 +3,7 @@
 ## Decisions and authority
 
 - Use your judgment for implementation details and relevant edge cases. Ask when ambiguity materially affects scope, risk, or the intended result.
-- In pi, every question to me goes through the `questionnaire` tool, batching related ones into a single call; put the context the questions depend on in its `message` field. This includes a planner's open questions and end-of-reply offers ("Should I…?", "Want me to…?", "Say go and I'll…"); never leave a question in reply text. If I dismiss the questionnaire, stop and wait for my reply.
+- In pi, every question to me goes through the `questionnaire` tool, batching related ones into a single call; put the full context the questions depend on (answer, table, plan, findings) in its `message` field; it must be self-contained, never "see above" or a pointer to my previous reply. This includes a planner's open questions and end-of-reply offers ("Should I…?", "Want me to…?", "Say go and I'll…"); never leave a question in reply text. If I dismiss the questionnaire, stop and wait for my reply.
 - Preserve unrelated user work and existing safety protections.
 - Require explicit task authority for new dependencies, installs, lockfile/snapshot updates, migrations, deployment, and destructive actions. Ask when authority is unclear.
 

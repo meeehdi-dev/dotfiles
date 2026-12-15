@@ -101,13 +101,13 @@ export default function (pi: ExtensionAPI) {
     description: "Ask the user one or more questions in a single call, answered in order; returns `id: answer` lines (plus an optional note from the owner). `message` (markdown) is shown with the questions and holds the context they depend on. If the owner dismisses it the call ends your turn.",
     promptGuidelines: [
       "Use questionnaire for every question to the user, including open questions from a plan and end-of-reply offers like 'Should I…?'; never end a reply with a question in text.",
-      "The user can't see your thinking or tool results (subagent output, plans, reviews, command output). Put the context the questions depend on (the plan with its slices, the findings) in questionnaire's `message` (markdown). Text before the call is allowed, but don't repeat it in `message`.",
+      "The user can't see your thinking or tool results (subagent output, plans, reviews, command output). Put the context the questions depend on (the plan with its slices, the findings) in questionnaire's `message` (markdown). `message` must be self-contained: put the full answer, table, plan or findings in it, even if you also wrote them as text. Never refer to 'above', 'my previous reply' or your thinking; the owner may see only `message`.",
       "Call questionnaire alone and last in the reply: no other tool calls in the same batch, no text after it.",
       "On questionnaire questions with options, set `recommended: true` on exactly one option and give every option a short `description`.",
       "If the questionnaire result says the owner closed it, end your turn and wait for their next message; don't call questionnaire again or guess answers.",
     ],
     parameters: Type.Object({
-      message: Type.String({ minLength: 1, maxLength: 20000, description: "Markdown shown above the questions: the context they depend on" }),
+      message: Type.String({ minLength: 1, maxLength: 20000, description: "Markdown shown above the questions: the context they depend on — self-contained: the full answer/table/plan/findings, never a reference to earlier text or thinking" }),
       questions: Type.Array(Type.Object({
         id: Type.String({ maxLength: 40, description: "Short key used in the answer, e.g. 'db'" }),
         prompt: Type.String({ maxLength: 2000, description: "Question shown to the user" }),
