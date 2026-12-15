@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -278,4 +278,104 @@ test("subagent passes --exclude-tools", async () => {
   );
   assert.ok(args.includes("--no-tools"));
   assert.ok(!args.includes("--tools"));
+});
+
+test("subagent background: chain rejected, result delivered once, blank id still a job", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-subagent-bg-")));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  });
+  const sent = [];
+  const runtime = createExtensionRuntime();
+  runtime.sendMessage = (...a) => sent.push(a);
+  const loaded = await loadExtensions([new URL("../subagent/index.ts", import.meta.url).pathname], dir, createEventBus(), runtime);
+  assert.deepEqual(loaded.errors, []);
+  const ext = loaded.extensions[0];
+  const tool = ext.tools.get("subagent").definition;
+  const ctx = { cwd: dir, hasUI: true, ui: { setStatus() {} }, sessionManager: { getSessionFile: () => join(dir, "sessions", "p.jsonl") }, isProjectTrusted: () => true };
+
+  const chain = await tool.execute("c0", { chain: [{ agent: "a", task: "t" }], background: true }, undefined, undefined, ctx);
+  assert.match(chain.content[0].text, /not supported for chain/);
+  assert.equal(chain.details.isError, true);
+
+  const started = await tool.execute("c1", { agent: "nope", task: "t", background: true }, undefined, undefined, ctx);
+  assert.match(started.content[0].text, /Started background job c1/);
+  assert.equal(sent.length, 0);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][0].customType, "subagent-result");
+  assert.match(sent[0][0].content, /Unknown agent/);
+  assert.deepEqual(sent[0][1], { deliverAs: "followUp", triggerTurn: true });
+
+  assert.equal(started.isError, undefined);
+  assert.equal(started.details.isError, false);
+  assert.match(started.content[0].text, /\nSession: .*p\/c1-0\.jsonl/);
+
+  // blank toolCallId still counts as a job
+  const blank = await tool.execute("", { agent: "nope", task: "t", background: true }, undefined, undefined, ctx);
+  assert.match(blank.content[0].text, /Started background job bg-\d+-1 /);
+});
+
+test("subagent background: tool-call abort keeps the job, shutdown kills it and suppresses the result", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-subagent-bgk-")));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  const argv1 = process.argv[1];
+  process.env.PI_CODING_AGENT_DIR = dir;
+  let childPid;
+  t.after(() => {
+    try { if (childPid) process.kill(childPid); } catch {}
+    process.argv[1] = argv1;
+    rmSync(dir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  });
+  // fake child: getPiInvocation runs `node process.argv[1] ...`; record pid, then sleep
+  const pidFile = join(dir, "pid");
+  const fake = join(dir, "fake-pi.mjs");
+  writeFileSync(fake, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`);
+  process.argv[1] = fake;
+  mkdirSync(join(dir, "agents"), { recursive: true });
+  writeFileSync(join(dir, "agents", "sleeper.md"), "---\nname: sleeper\ndescription: sleeps\n---\nsleep\n");
+
+  const sent = [];
+  const runtime = createExtensionRuntime();
+  runtime.sendMessage = (...a) => sent.push(a);
+  const loaded = await loadExtensions([new URL("../subagent/index.ts", import.meta.url).pathname], dir, createEventBus(), runtime);
+  assert.deepEqual(loaded.errors, []);
+  const ext = loaded.extensions[0];
+  const tool = ext.tools.get("subagent").definition;
+  const ctx = { cwd: dir, hasUI: true, ui: { setStatus() {} }, sessionManager: { getSessionFile: () => join(dir, "sessions", "p.jsonl") }, isProjectTrusted: () => true };
+
+  const abort = new AbortController();
+  const started = await tool.execute("k1", { agent: "sleeper", task: "t", background: true }, abort.signal, undefined, ctx);
+  assert.match(started.content[0].text, /Started background job k1/);
+  const until = async (fn) => { for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 50)); };
+  await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8"));
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  childPid = pid;
+  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  assert.ok(alive());
+
+  abort.abort();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(alive(), "aborting the tool call must not kill the background job");
+  assert.equal(sent.length, 0);
+
+  const [shutdown] = ext.handlers.get("session_shutdown");
+  shutdown({}, ctx);
+  await until(() => !alive());
+  assert.ok(!alive(), "shutdown must kill the job");
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(sent.length, 0);
+});
+
+test("subagent background without UI runs synchronously", async (t) => {
+  const { ctx, ext } = await loadSubagent(t);
+  const tool = ext.tools.get("subagent").definition;
+  const r = await tool.execute("c", { agent: "nope", task: "t", background: true }, undefined, undefined, ctx);
+  assert.match(r.content[0].text, /Unknown agent[\s\S]*background ignored \(no UI\); ran synchronously\./);
 });

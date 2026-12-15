@@ -668,9 +668,21 @@ const SubagentParams = Type.Object({
 	session: Type.Optional(
 		Type.String({ description: "Child session file (from an earlier result) to continue; single mode only" }),
 	),
+	background: Type.Optional(
+		Type.Boolean({ description: "Run without blocking; single/parallel only. Result arrives later as a message." }),
+	),
 });
 
 export default function (pi: ExtensionAPI) {
+	const jobs = new Map<string, AbortController>();
+	let closed = false;
+	let jobSeq = 0;
+	pi.on("session_shutdown", () => {
+		closed = true;
+		for (const c of jobs.values()) c.abort();
+		jobs.clear();
+	});
+
 	// Tool execute results cannot set runtime error state directly, so patch it through the result hook.
 	pi.on("tool_result", (event) => {
 		if (event.toolName !== "subagent") return;
@@ -742,6 +754,7 @@ export default function (pi: ExtensionAPI) {
 		].join(" "),
 		promptSnippet: "Delegate tasks to specialized subagents (single, parallel, chain); resume a child via session path",
 		promptGuidelines: [
+			"Use `background: true` (single/parallel) for long, independent work when you can continue meanwhile; the call returns at once and the result arrives later as a `subagent-result` message. Do not poll or sleep for it. Do not start work that depends on the result before it arrives.",
 			"If a subagent call failed, was aborted, or returned no result, resume its child with subagent `session: <path>` (single mode, same agent) instead of re-running the task from scratch.",
 			"If a subagent `Session:` path is no longer in context, child sessions are stored as `<parent session file without .jsonl>/<toolCallId>-<index>.jsonl`; list them with `ls -t \"${PI_SESSION_FILE%.jsonl}\"`.",
 		],
@@ -834,6 +847,9 @@ export default function (pi: ExtensionAPI) {
 			);
 			const resolvedSingle = params.agent ? resolveAgent(ctx.cwd, agentScope, params.agent, params.cwd) : undefined;
 
+			if (params.background && hasChain)
+				return { ...invalidSession("`background` is not supported for chain"), details: makeDetails("chain", true)([]) };
+
 			if ((agentScope === "project" || agentScope === "both") && confirmProjectAgents && ctx.hasUI) {
 				let selectedAgents: ResolvedAgent[] = [];
 				if (hasChain) selectedAgents = resolvedChain;
@@ -868,6 +884,63 @@ export default function (pi: ExtensionAPI) {
 					}
 				}
 			}
+
+			type Out = { content: { type: "text"; text: string }[]; details: SubagentDetails };
+			const dispatch = async (
+				run: (sig: AbortSignal | undefined, upd: OnUpdateCallback | undefined) => Promise<Out>,
+				files: (string | undefined)[],
+			): Promise<Out> => {
+				if (!params.background) return run(signal, onUpdate);
+				if (!ctx.hasUI) {
+					const r = await run(signal, onUpdate);
+					r.content[0].text += "\nNote: background ignored (no UI); ran synchronously.";
+					return r;
+				}
+				const ac = new AbortController();
+				const key = toolCallId.trim() ? toolCallId : `bg-${Date.now()}-${++jobSeq}`;
+				jobs.set(key, ac);
+				const updateStatus = () => {
+					try {
+						ctx.ui.setStatus("subagent", jobs.size ? `${jobs.size} subagent job(s)` : undefined);
+					} catch {
+						/* stale ctx after shutdown */
+					}
+				};
+				updateStatus();
+				run(ac.signal, undefined)
+					.catch((e): Out => ({
+						content: [{ type: "text", text: `Subagent job failed: ${e}` }],
+						details: makeDetails(hasTasks ? "parallel" : "single", true)([]),
+					}))
+					.then((r) => {
+						if (closed) return;
+						jobs.delete(key);
+						updateStatus();
+						try {
+							pi.sendMessage(
+								{
+									customType: "subagent-result",
+									display: true,
+									details: r.details,
+									content: `Background subagent job ${key} finished${r.details.isError ? " with errors" : ""}:\n\n${r.content.map((c) => c.text).join("\n")}`,
+								},
+								{ deliverAs: "followUp", triggerTurn: true },
+							);
+						} catch {
+							/* session gone */
+						}
+					});
+				const sessions = files.filter(Boolean).map((f) => `\nSession: ${f}`).join("");
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Started background job ${key} (${files.length} task(s)). The result arrives later as a "subagent-result" message; do not wait or poll.${sessions}`,
+						},
+					],
+					details: makeDetails(hasTasks ? "parallel" : "single")([]),
+				};
+			};
 
 			if (params.chain && params.chain.length > 0) {
 				const results: SingleResult[] = [];
@@ -947,117 +1020,126 @@ export default function (pi: ExtensionAPI) {
 						details: makeDetails("parallel", true)([]),
 					};
 
-				// Track all results for streaming updates
-				const allResults: SingleResult[] = new Array(params.tasks.length);
+				const tasks = params.tasks;
+				const runParallel = async (sig: AbortSignal | undefined, upd: OnUpdateCallback | undefined): Promise<Out> => {
+					// Track all results for streaming updates
+					const allResults: SingleResult[] = new Array(tasks.length);
 
-				// Initialize placeholder results
-				for (let i = 0; i < params.tasks.length; i++) {
-					allResults[i] = {
-						agent: params.tasks[i].agent,
-						agentSource: "unknown",
-						task: params.tasks[i].task,
-						status: "pending",
-						exitCode: null,
-						messages: [],
-						stderr: "",
-						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
-					};
-				}
-
-				const emitParallelUpdate = () => {
-					if (onUpdate) {
-						const running = allResults.filter((result) => result.status === "running").length;
-						const pending = allResults.filter((result) => result.status === "pending").length;
-						const done = allResults.length - running - pending;
-						onUpdate({
-							content: [
-								{
-									type: "text",
-									text: `Parallel: ${done}/${allResults.length} done, ${running} running, ${pending} pending...`,
-								},
-							],
-							details: makeDetails("parallel")([...allResults]),
-						});
+					// Initialize placeholder results
+					for (let i = 0; i < tasks.length; i++) {
+						allResults[i] = {
+							agent: tasks[i].agent,
+							agentSource: "unknown",
+							task: tasks[i].task,
+							status: "pending",
+							exitCode: null,
+							messages: [],
+							stderr: "",
+							usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+						};
 					}
-				};
 
-				const results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index) => {
-					const result = await runChild(
-						dispatchDefaults,
-						resolvedTasks[index],
-						t.agent,
-						t.task,
-						undefined,
-						signal,
-						// Per-task update callback
-						(partial) => {
-							if (partial.details?.results[0]) {
-								allResults[index] = partial.details.results[0];
-								emitParallelUpdate();
-							}
-						},
-						makeDetails("parallel"),
-						sessionFor(index),
-					);
-					allResults[index] = result;
-					emitParallelUpdate();
-					return result;
-				});
+					const emitParallelUpdate = () => {
+						if (upd) {
+							const running = allResults.filter((result) => result.status === "running").length;
+							const pending = allResults.filter((result) => result.status === "pending").length;
+							const done = allResults.length - running - pending;
+							upd({
+								content: [
+									{
+										type: "text",
+										text: `Parallel: ${done}/${allResults.length} done, ${running} running, ${pending} pending...`,
+									},
+								],
+								details: makeDetails("parallel")([...allResults]),
+							});
+						}
+					};
 
-				const successCount = results.filter((r) => !isFailedResult(r)).length;
-				const summaries = results.map((r) => {
-					const output = truncateParallelOutput(getResultOutput(r));
-					const status =
-						isFailedResult(r) && r.stopReason && r.stopReason !== "end"
-							? `${r.status} (${r.stopReason})`
-							: r.status;
-					return `### [${r.agent}] ${status}${sessionNote(r)}\n\n${output}`;
-				});
-				return {
-					content: [
-						{
-							type: "text",
-							text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`,
-						},
-					],
-					details: makeDetails("parallel")(results),
-				};
-			}
+					const results = await mapWithConcurrencyLimit(tasks, MAX_CONCURRENCY, async (t, index) => {
+						const result = await runChild(
+							dispatchDefaults,
+							resolvedTasks[index],
+							t.agent,
+							t.task,
+							undefined,
+							sig,
+							// Per-task update callback
+							(partial) => {
+								if (partial.details?.results[0]) {
+									allResults[index] = partial.details.results[0];
+									emitParallelUpdate();
+								}
+							},
+							makeDetails("parallel"),
+							sessionFor(index),
+						);
+						allResults[index] = result;
+						emitParallelUpdate();
+						return result;
+					});
 
-			if (params.agent && params.task && resolvedSingle) {
-				const result = await runChild(
-					dispatchDefaults,
-					resolvedSingle,
-					params.agent,
-					params.task,
-					undefined,
-					signal,
-					onUpdate,
-					makeDetails("single"),
-					singleSession,
-				);
-				const isError = isFailedResult(result);
-				if (isError) {
-					const errorMsg = getResultOutput(result);
+					const successCount = results.filter((r) => !isFailedResult(r)).length;
+					const summaries = results.map((r) => {
+						const output = truncateParallelOutput(getResultOutput(r));
+						const status =
+							isFailedResult(r) && r.stopReason && r.stopReason !== "end"
+								? `${r.status} (${r.stopReason})`
+								: r.status;
+						return `### [${r.agent}] ${status}${sessionNote(r)}\n\n${output}`;
+					});
 					return {
 						content: [
 							{
 								type: "text",
-								text: truncateModelOutput(`Agent ${result.stopReason || result.status}: ${errorMsg}`) + sessionNote(result),
+								text: `Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`,
+							},
+						],
+						details: makeDetails("parallel")(results),
+					};
+				};
+				return dispatch(runParallel, tasks.map((_, i) => sessionFor(i)));
+			}
+
+			if (params.agent && params.task && resolvedSingle) {
+				const agentName = params.agent;
+				const taskText = params.task;
+				const runSingle = async (sig: AbortSignal | undefined, upd: OnUpdateCallback | undefined): Promise<Out> => {
+					const result = await runChild(
+						dispatchDefaults,
+						resolvedSingle,
+						agentName,
+						taskText,
+						undefined,
+						sig,
+						upd,
+						makeDetails("single"),
+						singleSession,
+					);
+					const isError = isFailedResult(result);
+					if (isError) {
+						const errorMsg = getResultOutput(result);
+						return {
+							content: [
+								{
+									type: "text",
+									text: truncateModelOutput(`Agent ${result.stopReason || result.status}: ${errorMsg}`) + sessionNote(result),
+								},
+							],
+							details: makeDetails("single")([result]),
+						};
+					}
+					return {
+						content: [
+							{
+								type: "text",
+								text: truncateModelOutput(getFinalOutput(result.messages) || "(no output)") + sessionNote(result),
 							},
 						],
 						details: makeDetails("single")([result]),
 					};
-				}
-				return {
-					content: [
-						{
-							type: "text",
-							text: truncateModelOutput(getFinalOutput(result.messages) || "(no output)") + sessionNote(result),
-						},
-					],
-					details: makeDetails("single")([result]),
 				};
+				return dispatch(runSingle, [singleSession]);
 			}
 
 			const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
