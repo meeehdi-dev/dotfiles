@@ -11,8 +11,14 @@ fish_config theme choose catppuccin-mocha --color-theme=dark
 set -gx EDITOR nvim
 set -gx GPG_TTY (tty)
 # gpg-agent serves SSH too, so SSH keys get GPG's idle cache (see .gnupg/gpg-agent.conf).
-gpgconf --launch gpg-agent
+if status is-interactive
+    gpgconf --launch gpg-agent
+end
 set -gx SSH_AUTH_SOCK (gpgconf --list-dirs agent-ssh-socket)
+# SSH pinentry opens on gpg-agent's startup tty; point it at the terminal running the command.
+function __gpg_update_tty --on-event fish_preexec
+    command gpg-connect-agent updatestartuptty /bye >/dev/null 2>&1
+end
 
 # exports
 set -x BUN_INSTALL "$HOME/.bun"
