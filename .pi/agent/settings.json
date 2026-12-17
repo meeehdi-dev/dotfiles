@@ -20,5 +20,7 @@
     "showTerminalProgress": true
   },
   "enableInstallTelemetry": false,
-  "defaultThinkingLevel": "medium"
+  "defaultThinkingLevel": "medium",
+  "steeringMode": "all",
+  "followUpMode": "all"
 }
