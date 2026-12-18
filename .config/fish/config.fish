@@ -9,12 +9,6 @@ fish_config theme choose catppuccin-mocha --color-theme=dark
 
 # global exports
 set -gx EDITOR nvim
-set -gx GPG_TTY (tty)
-# gpg-agent serves SSH too, so SSH keys get GPG's idle cache (see .gnupg/gpg-agent.conf).
-if status is-interactive
-    gpgconf --launch gpg-agent
-end
-set -gx SSH_AUTH_SOCK (gpgconf --list-dirs agent-ssh-socket)
 
 # exports
 set -x BUN_INSTALL "$HOME/.bun"
@@ -45,6 +39,13 @@ abbr gca "git commit --amend"
 
 # homebrew
 eval "$(/opt/homebrew/bin/brew shellenv)"
+
+set -gx GPG_TTY (tty)
+# gpg-agent serves SSH too, so SSH keys get GPG's idle cache (see .gnupg/gpg-agent.conf).
+if status is-interactive
+    gpgconf --launch gpg-agent
+end
+set -gx SSH_AUTH_SOCK (gpgconf --list-dirs agent-ssh-socket)
 
 # bun
 fish_add_path $BUN_INSTALL/bin
