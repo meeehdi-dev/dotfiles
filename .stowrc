@@ -3,4 +3,4 @@
 --ignore=(^|/)tests
 --ignore=\.test\.mjs
 --ignore=^\.claude/worktrees
---ignore=^\.claude/settings\.base\.json
+--ignore=^\.claude/settings\.(base|vo2|local)\.json
