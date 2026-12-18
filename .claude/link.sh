@@ -3,8 +3,8 @@
 # - Links CLAUDE.md, agents/*.md (relative
 #   links, like stow), plus skills/gh, cli-safety, godot from ~/.agents/skills (shared with pi). Never replaces a real file or folder, or a symlink pointing elsewhere (even dangling).
 # - Removes dangling symlinks in skills/, agents/, rules/ and the retired workflow/ link whose chain ends inside dotfiles.
-# - Merges the git-creds-check PreToolUse hook (Bash), the ponytail marketplace and enabledPlugins into settings.json with jq,
-#   removing only the exact obsolete phase-hook and statusLine registrations. Other keys are kept; writes only on change.
+# - Merges the ponytail marketplace and enabledPlugins into settings.json with jq,
+#   removing only the exact obsolete phase-hook, git-creds-check hook and statusLine registrations. Other keys are kept; writes only on change.
 #   A key the user set differently, or invalid JSON, skips that whole config dir.
 # - Deep-merges settings.base.json (shared settings) into settings.json; a key the dir already has wins.
 # - Per-account layer: settings.<acct>.json (acct = lvmh, vo2; none for ~/.claude) is deep-merged over the base first.
@@ -97,9 +97,8 @@ merge='
     ],
     settings: (
       ($base * .)
-      | (if (.hooks.PreToolUse? | type) == "array" then .hooks.PreToolUse |= map(select(. != $hook)) else . end)
+      | (if (.hooks.PreToolUse? | type) == "array" then .hooks.PreToolUse |= map(select(. != $hook and . != $ch)) else . end)
       | (if (.hooks.UserPromptSubmit? | type) == "array" then .hooks.UserPromptSubmit |= map(select(. != $ph)) else . end)
-      | .hooks.PreToolUse |= (. // [] | if index([$ch]) then . else . + [$ch] end)
       | (if .statusLine == $sl then del(.statusLine) else . end)
       | .extraKnownMarketplaces.ponytail //= $mk
       | .enabledPlugins["ponytail@ponytail"] //= true

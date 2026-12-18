@@ -26,7 +26,7 @@
 - Use the `gh` CLI when possible for GitHub operations.
 - Use Conventional Commits for commit messages.
 - Never add `Co-Authored-By` or other AI attribution trailers/lines to commit messages or PR descriptions.
-- A hook runs `git-creds-check` before every `git commit`/`git push` and blocks it while GPG or SSH is locked. When it blocks, stop and ask me to unlock them; never work around it (a GPG prompt hangs the session).
+- `git commit`/`push`/`pull` can open a pinentry-mac dialog for the GPG or SSH passphrase; wait for it. If the command fails because the dialog was cancelled, stop and tell me; never work around it (no unsigned commits, no HTTPS remote, no disabled signing).
 
 ## External service CLIs
 
