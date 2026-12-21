@@ -22,5 +22,6 @@
   "enableInstallTelemetry": false,
   "defaultThinkingLevel": "medium",
   "steeringMode": "all",
-  "followUpMode": "all"
+  "followUpMode": "all",
+  "extensions": ["-builtin:mcp"]
 }

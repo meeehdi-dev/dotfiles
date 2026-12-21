@@ -45,6 +45,7 @@ cp "$T/config/settings.json" "$T/before"
 bash "$ROOT/link.sh" "$T/config" > "$T/repeat-output"
 check 'installer remains idempotent' cmp "$T/before" "$T/config/settings.json"
 check 'ponytail extras turned off' jq -e '.skillOverrides["ponytail:ponytail-audit"] == "off"' "$T/fresh/settings.json"
+check 'claude.ai connectors disabled' jq -e '.disableClaudeAiConnectors == true' "$T/fresh/settings.json"
 
 # Skills pi reads from ~/.agents/skills are shared by link; a missing one is skipped.
 mkdir -p "$T/home/.agents/skills/gh" "$T/shared"

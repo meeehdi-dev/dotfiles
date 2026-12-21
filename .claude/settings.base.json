@@ -4,6 +4,7 @@
   "autoMemoryEnabled": false,
   "promptSuggestionEnabled": false,
   "spinnerTipsEnabled": false,
+  "disableClaudeAiConnectors": true,
   "permissions": {
     "defaultMode": "auto"
   },
