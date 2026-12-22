@@ -1,6 +1,6 @@
 ---
 name: cli-safety
-description: Safety rules for external service CLIs. Use before running or planning any command with Jira/Confluence/Atlassian (acli), Cloudflare (cf, Wrangler), Coolify (coolify), Shopify CLI (shopify), or Heroku (heroku): auth handling, scoping, and which writes need explicit authority.
+description: Safety rules for external service CLIs. Use before running or planning any command with Jira/Confluence/Atlassian (acli), Cloudflare (cf, Wrangler), Coolify (coolify), Shopify CLI (shopify), or Heroku (heroku) - auth handling, scoping, and which writes need explicit authority.
 ---
 
 # CLI safety
