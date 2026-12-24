@@ -19,6 +19,10 @@ check 'CLAUDE.md points to cli-safety skill' grep -q 'cli-safety' "$ROOT/CLAUDE.
 for phrase in '--show-sensitive' 'auth:token' '--context <name>' 'store execute'; do
   check "cli-safety skill has $phrase" grep -qF -- "$phrase" "$ROOT/../.agents/skills/cli-safety/SKILL.md"
 done
+check 'retro skill exists' grep -qx 'name: retro' "$ROOT/../.agents/skills/retro/SKILL.md"
+if grep -q 'disable-model-invocation' "$ROOT/../.agents/skills/retro/SKILL.md"; then
+  echo 'FAIL retro skill must stay model-invocable' >&2; exit 1
+fi
 if grep -En '/work|wf-|workflow phase|rules\.md' "$ROOT/CLAUDE.md" "$ROOT"/agents/*.md; then
   echo 'FAIL stale /work workflow references' >&2; exit 1
 fi
