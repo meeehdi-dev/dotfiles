@@ -1,0 +1,35 @@
+#!/bin/bash
+# SSH_ASKPASS helper: asks for an SSH key passphrase with pinentry-mac, and answers nothing else
+# (no host key confirmation, no git login). Usage: ssh-askpass-mac <prompt>
+# The passphrase goes to stdout only: builtins and pipes, no here-strings (bash writes them to disk).
+set +xva
+set -u
+export LC_ALL=C
+unset PINENTRY_USER_DATA # USE_CURSES=1 there would move the prompt into a terminal
+
+[ -z "${SSH_ASKPASS_PROMPT+x}" ] || exit 1
+prompt=${1-}
+case $prompt in
+  # ssh-keygen's new-key prompt: accepting it would loop the dialog, as the repeat prompt is refused.
+  # Limit: ssh-keygen without -N still writes an unprotected key, same as with no askpass.
+  *'(empty for no passphrase): ') exit 1 ;;
+  'Enter passphrase for '* | 'Bad passphrase, try again for '*) ;;
+  *) exit 1 ;;
+esac
+
+desc=${prompt//\%/%25}
+desc=${desc//$'\r'/%0D}
+desc=${desc//$'\n'/%0A}
+
+data=
+while IFS= read -r line; do
+  case $line in
+    'D '*) data+=${line#D } ;;
+    ERR*) exit 1 ;;
+  esac
+done < <(printf 'SETDESC %s\nGETPIN\nBYE\n' "$desc" | "${SSH_ASKPASS_PINENTRY:-/opt/homebrew/bin/pinentry-mac}")
+[ -n "$data" ] || exit 1
+
+# Assuan %XX -> \xXX for printf %b, after protecting the literal backslashes.
+data=${data//\\/\\\\}
+printf '%b\n' "${data//\%/\\x}"

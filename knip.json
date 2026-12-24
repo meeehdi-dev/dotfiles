@@ -3,6 +3,7 @@
   "entry": [
     ".pi/agent/extensions/questionnaire.ts",
     ".pi/agent/extensions/web-search.ts",
+    ".pi/agent/extensions/ssh-askpass.ts",
     ".pi/agent/extensions/subagent/index.ts",
     ".pi/agent/extensions/tests/*.test.mjs"
   ],

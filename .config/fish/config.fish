@@ -42,6 +42,22 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 
 set -gx GPG_TTY (tty)
 
+# Typed git/gpg ask for the passphrase in this terminal; other callers keep the GUI dialog.
+if status is-interactive
+    # The agent keeps its startup env as the default for every caller: start it without the variable.
+    function __gpg_agent_launch
+        env -u PINENTRY_USER_DATA gpg-connect-agent /bye </dev/null >/dev/null 2>&1
+    end
+    function git
+        __gpg_agent_launch
+        PINENTRY_USER_DATA=USE_CURSES=1 command git $argv
+    end
+    function gpg
+        __gpg_agent_launch
+        PINENTRY_USER_DATA=USE_CURSES=1 command gpg $argv
+    end
+end
+
 # bun
 fish_add_path $BUN_INSTALL/bin
 fish_add_path $LOCAL_INSTALL/bin

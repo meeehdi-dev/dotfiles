@@ -26,7 +26,7 @@
 - Use the `gh` CLI when possible for GitHub operations.
 - Use Conventional Commits for commit messages.
 - Never add `Co-Authored-By` or other AI attribution trailers/lines to commit messages or PR descriptions.
-- `git commit`/`push`/`pull` can open a pinentry-mac dialog for the GPG passphrase (commit/tag signing); wait for it. SSH uses the native macOS agent: if `push`/`pull` fails because the key is not loaded in it, stop and tell me to run `ssh-add`. If the command fails because the dialog was cancelled, stop and tell me; never work around it (no unsigned commits, no HTTPS remote, no disabled signing).
+- In pi and piano, `git commit`/`push`/`pull` and `ssh` can open a pinentry-mac dialog for the GPG or SSH passphrase; wait for it. In Claude Code, only the GPG dialog can open (wait for it): if SSH fails because the key is not loaded in the agent, stop and tell me to run `ssh-add`. If SSH refuses an unknown host key, stop and tell me; never bypass host key checking. If a command fails because the dialog was cancelled, stop and tell me; never work around it (no unsigned commits, no HTTPS remote, no disabled signing).
 
 ## External service CLIs
 
