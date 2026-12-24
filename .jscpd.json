@@ -1,0 +1,6 @@
+{
+  "path": [".pi/agent/extensions"],
+  "ignore": ["**/subagent/**"],
+  "threshold": 1,
+  "reporters": ["console"]
+}

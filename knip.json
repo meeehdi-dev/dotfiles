@@ -1,0 +1,11 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    ".pi/agent/extensions/questionnaire.ts",
+    ".pi/agent/extensions/web-search.ts",
+    ".pi/agent/extensions/subagent/index.ts",
+    ".pi/agent/extensions/tests/*.test.mjs"
+  ],
+  "project": [".pi/agent/extensions/**/*.{ts,mjs}"],
+  "ignoreDependencies": ["@earendil-works/pi-(coding-agent|ai|agent-core|tui)", "typebox"]
+}

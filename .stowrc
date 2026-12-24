@@ -4,3 +4,5 @@
 --ignore=\.test\.mjs
 --ignore=^\.claude/worktrees
 --ignore=^\.claude/settings\.(base|vo2|local)\.json
+--ignore=^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|knip\.json|node_modules)
+--ignore=^\.(oxlintrc|oxfmtrc|jscpd)\.json

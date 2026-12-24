@@ -1,0 +1,17 @@
+{
+  "name": "dotfiles",
+  "private": true,
+  "scripts": {
+    "test": "node --test .pi/agent/extensions/tests/*.test.mjs",
+    "lint": "oxlint && oxfmt --check && knip && jscpd -s",
+    "fmt": "oxfmt",
+    "fix": "oxlint --fix && oxfmt"
+  },
+  "devDependencies": {
+    "jscpd": "5.4.3",
+    "knip": "6.55.0",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0"
+  },
+  "packageManager": "pnpm@12.30.1"
+}
