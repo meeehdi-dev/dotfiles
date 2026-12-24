@@ -26,7 +26,7 @@
 - Use the `gh` CLI when possible for GitHub operations.
 - Use Conventional Commits for commit messages.
 - Never add `Co-Authored-By` or other AI attribution trailers/lines to commit messages or PR descriptions.
-- `git commit`/`push`/`pull` can open a pinentry-mac dialog for the GPG or SSH passphrase; wait for it. If the command fails because the dialog was cancelled, stop and tell me; never work around it (no unsigned commits, no HTTPS remote, no disabled signing).
+- `git commit`/`push`/`pull` can open a pinentry-mac dialog for the GPG passphrase (commit/tag signing); wait for it. SSH uses the native macOS agent: if `push`/`pull` fails because the key is not loaded in it, stop and tell me to run `ssh-add`. If the command fails because the dialog was cancelled, stop and tell me; never work around it (no unsigned commits, no HTTPS remote, no disabled signing).
 
 ## External service CLIs
 

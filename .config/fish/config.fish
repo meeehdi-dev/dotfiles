@@ -41,11 +41,6 @@ abbr gca "git commit --amend"
 eval "$(/opt/homebrew/bin/brew shellenv)"
 
 set -gx GPG_TTY (tty)
-# gpg-agent serves SSH too, so SSH keys get GPG's idle cache (see .gnupg/gpg-agent.conf).
-if status is-interactive
-    gpgconf --launch gpg-agent
-end
-set -gx SSH_AUTH_SOCK (gpgconf --list-dirs agent-ssh-socket)
 
 # bun
 fish_add_path $BUN_INSTALL/bin
