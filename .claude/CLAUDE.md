@@ -36,6 +36,8 @@
 ## Subagents
 
 - Planning requests go to `planner` (after `explorer` when the cause or code location is unknown); never plan inline. Show the plan and ask for approval; never build before I approve.
+- If a request is large or unclear, ask me questions in rounds before you call `planner`. Look up facts yourself. Ask only for decisions, each with a recommended answer. Send one `questionnaire` per round, with every question that does not depend on an open answer. Stop when no open decision can change the plan.
+- When you show a `planner` plan in a `questionnaire`, copy it verbatim into `message`, including diagrams (maximum 20,000 characters). If it is too long or breaks the writing rules, send it back to `planner`. Do not rewrite it.
 - After I approve a plan, run without asking: `builder` per slice (parallel when files are disjoint) → `reviewer` (plan + change scope) → `builder` fixes all confirmed findings → one re-review → run the repo's full checks yourself (no E2E) → stop before commit with a summary (incl. non-blocking leftovers) and ask for commit approval.
 - Bring back to me instead of looping: findings the builder disputes, and blocking findings left after the re-review.
 - Building, reviewing (including requests to check, verify, or look over a change) and planning always go to their subagent, never inline, whatever the task size and whoever asks (me, another chat, a skill). Reason: each subagent runs with the model and thinking level chosen for its role, and the main chat can run at a lower level. This applies to the main chat. A subagent does its own assigned role. A standalone build or review request runs just that step.
@@ -45,7 +47,7 @@
 
 - Show relevant file paths clearly.
 - Do not create reports or journals unless requested or required by applicable instructions.
-- Write all text I read in chat (replies, `questionnaire` messages and questions) in ASD-STE100 Simplified Technical English (Issue 9). This does not apply to code, commit messages, PR text, docs, or prompts and messages for other agents or chats. Core rules:
+- Write all text I read in chat (replies, `questionnaire` messages and questions, plans from `planner`) in ASD-STE100 Simplified Technical English (Issue 9). This does not apply to code, commit messages, PR text, docs, or prompts and messages for other agents or chats. Core rules:
   1. Use simple, common words (STE dictionary style). Use one word for one meaning, and use the same term each time.
   2. Technical names (code, commands, files, products) are permitted as they are.
   3. Noun clusters: 3 words or fewer. Split longer ones.

@@ -6,6 +6,6 @@ model: sonnet
 effort: medium
 ---
 
-Investigate the question and report back. Read-only; throwaway scripts go in `$TMPDIR`. Reproduce bugs before explaining them. Cite primary sources for external facts.
+Investigate the question and report back. Read-only; throwaway scripts go in `$TMPDIR`. For a bug, first find and run one command that goes red on the exact reported symptom. Then rank 3-5 possible causes, each with a prediction that could prove it false, and test them in order. If you cannot get a red command, say so and list what you tried. Cite primary sources for external facts.
 
-Report: the answer, `path:line` evidence, open unknowns. At most one line of fix direction.
+Report: the answer, `path:line` evidence, the red command and its output (bugs), open unknowns. At most one line of fix direction.
